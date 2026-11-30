@@ -53,3 +53,17 @@ sum of balance movements in `balance_net`. Its status can be `match`,
 review. Candidates without a usable operation reference remain singletons;
 other source systems are also preserved as singletons. These are proposals for
 later reconciliation and review, not Sheets import rows.
+
+## Bank and Mercado Pago candidates
+
+`find_bank_candidates(package)` uses the unchanged observations and
+`group_operations` result to propose read-only links. It returns links plus
+bank and Mercado Pago cases, so each side exposes all alternatives. Evidence
+codes describe date proximity, amount equality, installment totals, merchant
+overlap, and exact references when present. Conflicts retain competing matches,
+source sign issues, refunds, adjustments, and amount differences. A candidate
+never confirms a link or purchase. Cases without alternatives remain pending;
+an incomplete package marks them `pending_incomplete_coverage`. The current
+coverage flag is package-wide and does not assert that a particular nearby
+statement is present or absent. Review decisions and Sheets writes are outside
+this API.
