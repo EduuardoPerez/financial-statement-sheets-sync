@@ -13,6 +13,7 @@ from .operations import (
     group_operations,
 )
 from .package import ReconciliationPackage, load_package
+from .result import build_reconciliation_result, write_reconciliation_result
 
 __all__ = [
     "AmountCheck",
@@ -25,4 +26,6 @@ __all__ = [
     "group_operations",
     "find_bank_candidates",
     "load_package",
+    "build_reconciliation_result",
+    "write_reconciliation_result",
 ]

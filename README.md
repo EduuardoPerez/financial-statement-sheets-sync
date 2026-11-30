@@ -67,3 +67,11 @@ an incomplete package marks them `pending_incomplete_coverage`. The current
 coverage flag is package-wide and does not assert that a particular nearby
 statement is present or absent. Review decisions and Sheets writes are outside
 this API.
+
+## Local reconciliation result
+
+`build_reconciliation_result` turns candidates into stable local links, cases,
+coverage checks, decision states, and a deterministic summary. Use
+`write_reconciliation_result` for an atomic JSON file. See the
+[v1 result contract](docs/RECONCILIATION_RESULT_V1.md) for the review interface
+and confirmation boundary. Neither API writes to Google Sheets.
