@@ -29,3 +29,27 @@ skills under `.agents/skills-config/agent-skills/`; the processor's local parser
 skills remain in the processor repository. Audit each profile with the package's
 `scripts/audit_profile.py` before changing profile keys. Check the package's
 README for current installation and update commands.
+
+## Source operation candidates
+
+`group_operations(package: ReconciliationPackage) -> tuple[OperationCandidate, ...]`
+returns deterministic, in-memory candidates for every observation in a loaded
+package. A candidate retains the original `observation_ids`; use those IDs to
+retrieve unchanged source records from `package.observations`. No purchase is
+confirmed by this API.
+
+Mercado Pago transaction `SOURCE_ID` and balance `Operación Relacionada` form
+an exact source-side reference. Equal confirmed source identity keys merge
+repeated observations into one `SourceMovement`, while unconfirmed identities
+remain separate. A repeated `Número de Movimiento` with unconfirmed identity
+is flagged as `possible_repeat` and its amount check stays pending.
+
+Each `SourceMovement` has a role such as transaction, payment, inflow, discount,
+refund, or adjustment. `AmountCheck` keeps the CSV `TRANSACTION_AMOUNT` in
+`source_amount`, the separate `REAL_AMOUNT` reference, and the signed Decimal
+sum of balance movements in `balance_net`. Its status can be `match`,
+`mismatch`, `pending`, `pending_repeat`, `currency_mismatch`, or
+`invalid_reference`. Conflicts and evidence are explicit string codes for
+review. Candidates without a usable operation reference remain singletons;
+other source systems are also preserved as singletons. These are proposals for
+later reconciliation and review, not Sheets import rows.
