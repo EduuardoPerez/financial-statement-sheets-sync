@@ -30,6 +30,10 @@ processor review:
     "observation_ids": ["bank-example", "mp-example"],
     "evidence": ["amount_equal", "merchant_overlap", "nearby_date"],
     "conflicts": [],
+    "alternatives": {
+      "bank": ["link:<sha256-of-type-and-participants>"],
+      "operation": ["link:<sha256-of-type-and-participants>"]
+    },
     "evidence_digest": "<sha256-of-evidence-snapshot>",
     "status": "confirmed_auto"
   }],
@@ -46,7 +50,8 @@ observation IDs, source provenance, a per-observation coverage result,
 decision action if supplied. Its budget date is null until the purchase date
 and installment position are verified under the processor's date policy. Source
 observations remain unchanged in the processor package; this result records
-references and an evidence digest.
+references and an evidence digest. Each link includes the sorted alternatives
+for its bank and operation sides; the digest includes those alternatives.
 
 The review journal supplies its latest action for each link as
 `{"link_id": ..., "action": "confirm|separate|pending", "evidence_digest": ...,
@@ -54,6 +59,8 @@ The review journal supplies its latest action for each link as
 its link, evidence digest, and rules version match. A changed identity with the
 same observations returns to `pending_re_review`. Review actions and undo are
 persisted by the processor, not by the result writer.
+If a prior reviewed link disappears, any new link sharing its observations
+also remains `pending_re_review` until its new relationship is reviewed.
 
 Automatic confirmation requires verified coverage for every participating
 observation, one alternative on each side, no conflicts, compatible opposite

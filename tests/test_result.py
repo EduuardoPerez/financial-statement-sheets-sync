@@ -111,6 +111,11 @@ def test_competition_and_incomplete_case_coverage_block_auto_confirmation():
     )
     result = build_reconciliation_result(source, rules_version="1.0")
     assert all(link["status"] == "pending_review" for link in result["links"])
+    for link in result["links"]:
+        assert link["alternatives"]["bank"] == [link["link_id"]]
+        assert link["alternatives"]["operation"] == sorted(
+            item["link_id"] for item in result["links"]
+        )
     source = pair()
     source.manifest["expected_files"][0]["observed_coverage"] = []
     result = build_reconciliation_result(source, rules_version="1.0")
@@ -287,6 +292,56 @@ def test_identity_change_reopens_decision_for_the_same_observations():
     )["links"][0]
     assert current["link_id"] != original["link_id"]
     assert current["status"] == "pending_re_review"
+
+
+def test_review_decision_reopens_when_alternatives_change():
+    source = pair()
+    original = build_reconciliation_result(source, rules_version="1.0")["links"][0]
+    decision = {
+        "link_id": original["link_id"],
+        "action": "confirm",
+        "evidence_digest": original["evidence_digest"],
+        "rules_version": "1.0",
+        "observation_ids": original["observation_ids"],
+    }
+    source = covered(
+        *source.observations,
+        row("bank-2", "macro_visa", "100", "2026-01-12", "Shop Alpha"),
+    )
+    current = build_reconciliation_result(
+        source, rules_version="1.0", decisions=[decision]
+    )
+    link = next(
+        item for item in current["links"] if item["link_id"] == original["link_id"]
+    )
+    assert len(link["alternatives"]["operation"]) == 2
+    assert link["status"] == "pending_re_review"
+
+
+def test_prior_review_blocks_auto_confirmation_when_counterpart_changes():
+    original = build_reconciliation_result(pair(), rules_version="1.0")["links"][0]
+    decision = {
+        "link_id": original["link_id"],
+        "action": "separate",
+        "evidence_digest": original["evidence_digest"],
+        "rules_version": "1.0",
+        "observation_ids": original["observation_ids"],
+    }
+    source = covered(
+        row("bank", "bbva_visa", "100", "2026-01-12", "Shop Alpha"),
+        row(
+            "mp-new",
+            "mercado_pago_transactions",
+            "-100",
+            "2026-01-11",
+            "Shop Alpha",
+            native_ids={"SOURCE_ID": "new-operation"},
+        ),
+    )
+    current = build_reconciliation_result(
+        source, rules_version="1.0", decisions=[decision]
+    )
+    assert current["links"][0]["status"] == "pending_re_review"
 
 
 def test_local_json_write_is_reproducible(tmp_path):

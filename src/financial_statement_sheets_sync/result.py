@@ -198,28 +198,6 @@ def build_reconciliation_result(
         else:
             status = "pending_review"
         observation_ids = sorted(row["observation_id"] for row in rows)
-        decision = decision_map.get(link_id)
-        if decision is None:
-            old_decisions = [
-                item
-                for item in decision_items
-                if item.get("link_id") != link_id
-                and sorted(item.get("observation_ids", ())) == observation_ids
-            ]
-            if old_decisions:
-                status = "pending_re_review"
-        if decision is not None:
-            if (
-                decision.get("evidence_digest") != evidence_digest
-                or decision.get("rules_version") != rules_version
-            ):
-                status = "pending_re_review"
-            elif decision.get("action") == "confirm":
-                status = "confirmed_reviewed"
-            elif decision.get("action") == "separate":
-                status = "separated_reviewed"
-            elif decision.get("action") == "pending":
-                status = "pending_review"
         links.append(
             {
                 "link_id": link_id,
@@ -265,7 +243,7 @@ def build_reconciliation_result(
                 "coverage": coverage,
                 "evidence_digest": evidence_digest,
                 "status": status,
-                "decision": decision.get("action") if decision else None,
+                "decision": None,
             }
         )
     unique_links: dict[str, dict[str, Any]] = {}
@@ -305,6 +283,45 @@ def build_reconciliation_result(
         )
         prior["status"] = "pending_re_review" if prior["decision"] else "pending_review"
     links = sorted(unique_links.values(), key=lambda item: item["link_id"])
+    bank_alternatives: dict[tuple[str, ...], set[str]] = {}
+    operation_alternatives: dict[str, set[str]] = {}
+    for link in links:
+        bank_alternatives.setdefault(tuple(link["bank_observation_ids"]), set()).add(
+            link["link_id"]
+        )
+        operation_alternatives.setdefault(link["operation_candidate_id"], set()).add(
+            link["link_id"]
+        )
+    for link in links:
+        alternatives = {
+            "bank": sorted(bank_alternatives[tuple(link["bank_observation_ids"])]),
+            "operation": sorted(operation_alternatives[link["operation_candidate_id"]]),
+        }
+        link["alternatives"] = alternatives
+        link["evidence_digest"] = _digest(
+            {"evidence_digest": link["evidence_digest"], "alternatives": alternatives}
+        )
+        decision = decision_map.get(link["link_id"])
+        if decision is None:
+            if any(
+                item.get("link_id") != link["link_id"]
+                and set(item.get("observation_ids", ())) & set(link["observation_ids"])
+                for item in decision_items
+            ):
+                link["status"] = "pending_re_review"
+            continue
+        link["decision"] = decision.get("action")
+        if (
+            decision.get("evidence_digest") != link["evidence_digest"]
+            or decision.get("rules_version") != rules_version
+        ):
+            link["status"] = "pending_re_review"
+        elif decision.get("action") == "confirm":
+            link["status"] = "confirmed_reviewed"
+        elif decision.get("action") == "separate":
+            link["status"] = "separated_reviewed"
+        elif decision.get("action") == "pending":
+            link["status"] = "pending_review"
 
     def cases(items: tuple[Any, ...]) -> list[dict[str, Any]]:
         return [
