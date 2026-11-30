@@ -123,6 +123,16 @@ def _proposal(
     mp_amount = Decimal(mp["parsed"]["amount"])
     evidence: set[str] = set()
     conflicts: set[str] = set(operation.conflicts)
+    if (
+        len(
+            {
+                (row["parsed"]["amount"], row["parsed"]["currency"], _day(row))
+                for row in bank_group
+            }
+        )
+        > 1
+    ):
+        conflicts.add("confirmed_bank_identity_disagreement")
     bank_day, mp_day = _day(bank), _day(mp)
     installment = _installment(bank)
     if installment:

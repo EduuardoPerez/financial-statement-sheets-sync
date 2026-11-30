@@ -180,3 +180,13 @@ def test_invalid_real_amount_remains_a_review_conflict() -> None:
     result = find_bank_candidates(package(bank, mp))
 
     assert "invalid_real_amount" in result.links[0].conflicts
+
+
+def test_confirmed_bank_identity_disagreement_is_visible() -> None:
+    first = row("bank-1", "bbva_visa", "10", "2026-01-01", "One", identity="same")
+    second = row("bank-2", "bbva_visa", "11", "2026-01-01", "One", identity="same")
+    mp = row("mp", "mercado_pago_transactions", "-10", "2026-01-01", "One")
+
+    result = find_bank_candidates(package(first, second, mp))
+
+    assert "confirmed_bank_identity_disagreement" in result.links[0].conflicts
