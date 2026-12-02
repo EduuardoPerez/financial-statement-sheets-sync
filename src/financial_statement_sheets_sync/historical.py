@@ -1,5 +1,6 @@
 """Read-only reconciliation of bank charges with manual budget rows."""
 
+import fcntl
 import hashlib
 import json
 import os
@@ -14,6 +15,7 @@ from .package import ReconciliationPackage
 
 INPUT_COLUMNS = ("A", "B", "C", "D", "E", "G", "H")
 VERSION = "1.0"
+CARD_SYSTEMS = {"bbva_mastercard", "bbva_visa", "macro_visa"}
 
 
 def _canonical(value: Any) -> bytes:
@@ -97,6 +99,23 @@ def _charge_key(row: dict[str, Any]) -> str:
     return f"observation:{row['observation_id']}"
 
 
+def _destination_amount(row: dict[str, Any]) -> Decimal:
+    amount = _decimal(row["parsed"]["amount"])
+    return -amount if row["source"]["system"] in CARD_SYSTEMS else amount
+
+
+def _resolve_registry_row(
+    item: dict[str, Any],
+    current: dict[int, dict[str, Any]],
+    fingerprints: dict[str, list[dict[str, Any]]],
+) -> dict[str, Any] | None:
+    row = current.get(item["row"])
+    if row is not None and _row_fingerprint(row) == item["fingerprint"]:
+        return row
+    matches = fingerprints.get(item["fingerprint"], [])
+    return matches[0] if len(matches) == 1 else None
+
+
 def _overlap(left: str, right: str) -> bool:
     def words(value: str) -> set[str]:
         return {word for word in value.casefold().split() if len(word) > 3}
@@ -123,6 +142,12 @@ def build_historical_preview(
     rows = snapshot.get("rows")
     if not isinstance(rows, list):
         raise ValueError("rows must be a list")
+    if result.get("source_digest") != package.manifest.get("movements", {}).get(
+        "sha256"
+    ):
+        raise ValueError("reconciliation result belongs to a different package")
+    if result.get("source_manifest_digest") != _digest(package.manifest):
+        raise ValueError("source manifest changed after reconciliation")
     registry = registry or {"schema_version": VERSION, "links": []}
     if registry.get("schema_version") != VERSION or not isinstance(
         registry.get("links"), list
@@ -141,42 +166,80 @@ def build_historical_preview(
         for case in result["cases"]["bank"]
         if case["subject_id"] in {r["observation_id"] for r in package.observations}
     }
-    confirmed = {
-        observation_id: link
-        for link in result["links"]
-        if link["status"] in {"confirmed_auto", "confirmed_reviewed"}
-        for observation_id in link["bank_observation_ids"]
+    confirmed: dict[str, list[dict[str, Any]]] = {}
+    for link in result["links"]:
+        if link["status"] not in {"confirmed_auto", "confirmed_reviewed"}:
+            continue
+        for observation_id in link["bank_observation_ids"]:
+            confirmed.setdefault(observation_id, []).append(link)
+    selected_charge_keys = {
+        _charge_key(row)
+        for row in package.observations
+        if row["observation_id"] in bank_ids
     }
-    charges = [row for row in package.observations if row["observation_id"] in bank_ids]
-    signatures: dict[str, list[str]] = {}
+    charges = [
+        row
+        for row in package.observations
+        if not row["source"]["system"].startswith("mercado_pago")
+        and _charge_key(row) in selected_charge_keys
+    ]
+    charge_groups: dict[str, list[dict[str, Any]]] = {}
     for charge in charges:
-        signature = _digest(
-            {
-                "system": charge["source"]["system"],
-                "parsed": charge["parsed"],
-                "references": charge["references"],
-            }
-        )
-        signatures.setdefault(signature, []).append(charge["observation_id"])
+        charge_groups.setdefault(_charge_key(charge), []).append(charge)
+    signatures: dict[str, list[str]] = {}
+    group_signatures: dict[str, set[str]] = {}
+    for key, grouped_charges in charge_groups.items():
+        group_signatures[key] = set()
+        for charge in grouped_charges:
+            signature = _digest(
+                {
+                    "system": charge["source"]["system"],
+                    "parsed": charge["parsed"],
+                    "references": charge["references"],
+                }
+            )
+            group_signatures[key].add(signature)
+            signatures.setdefault(signature, []).append(key)
     decisions: dict[str, list[dict[str, Any]]] = {}
     for item in registry["links"]:
         decisions.setdefault(item["charge_key"], []).append(item)
+    allocation_totals: dict[int, Decimal] = {}
+    for item in registry["links"]:
+        if item["sheet_id"] != sheet_id:
+            continue
+        resolved_row = _resolve_registry_row(item, current, fingerprints)
+        if resolved_row is not None:
+            row_number = resolved_row["row"]
+            allocation_totals[row_number] = allocation_totals.get(
+                row_number, Decimal()
+            ) + _decimal(item["allocation"])
     proposals: list[dict[str, Any]] = []
     linked_rows: set[int] = set()
-    for charge in sorted(charges, key=lambda item: item["observation_id"]):
-        key = _charge_key(charge)
-        link = confirmed.get(charge["observation_id"])
+    for key, grouped_charges in sorted(charge_groups.items()):
+        grouped_charges = sorted(
+            grouped_charges, key=lambda item: item["observation_id"]
+        )
+        charge = grouped_charges[0]
+        group_links = {
+            link["link_id"]: link
+            for item in grouped_charges
+            for link in confirmed.get(item["observation_id"], [])
+        }
+        link = next(iter(group_links.values())) if len(group_links) == 1 else None
         amount = _decimal(charge["parsed"]["amount"])
+        destination_amount = _destination_amount(charge)
         currency = charge["parsed"]["currency"]
         budget_date = link["review_context"].get("budget_date") if link else None
-        signature = _digest(
-            {
-                "system": charge["source"]["system"],
-                "parsed": charge["parsed"],
-                "references": charge["references"],
-            }
+        indistinguishable_keys = {
+            matching_key
+            for signature in group_signatures[key]
+            for matching_key in signatures[signature]
+        }
+        indistinguishable = sorted(
+            item["observation_id"]
+            for matching_key in indistinguishable_keys
+            for item in charge_groups[matching_key]
         )
-        indistinguishable = sorted(signatures[signature])
         candidate_rows: list[dict[str, Any]] = []
         for row in rows:
             cells = row["cells"]
@@ -186,7 +249,7 @@ def build_historical_preview(
             date_match = (
                 budget_date is not None and cells["A"]["effective"] == budget_date
             )
-            amount_match = row_amount == amount
+            amount_match = row_amount == destination_amount
             description_match = _overlap(
                 str(cells["B"]["effective"]), charge["parsed"]["description"]
             )
@@ -215,16 +278,15 @@ def build_historical_preview(
             if decision["sheet_id"] != sheet_id:
                 stale = True
                 continue
-            row = current.get(decision["row"])
-            if row is None or _row_fingerprint(row) != decision["fingerprint"]:
-                matches = fingerprints.get(decision["fingerprint"], [])
-                if len(matches) != 1:
-                    stale = True
-                    continue
-                row = matches[0]
+            row = _resolve_registry_row(decision, current, fingerprints)
+            if row is None:
+                stale = True
+                continue
             linked_rows.add(row["row"])
             resolved.append({"row": row["row"], "allocation": decision["allocation"]})
-        if len(indistinguishable) > 1:
+        if len(group_signatures[key]) > 1 or len(group_links) > 1:
+            action, reason = "pending", "conflicting_charge_observations"
+        elif len(indistinguishable_keys) > 1:
             action, reason = "pending", "indistinguishable_charges"
         elif stale:
             action = "pending"
@@ -235,21 +297,11 @@ def build_historical_preview(
             )
             if abs(allocated) > abs(amount):
                 action, reason = "pending", "allocation_exceeds_charge"
-            elif allocated != amount:
+            elif allocated != destination_amount:
                 action, reason = "pending", "charge_allocation_incomplete"
             elif any(
                 _decimal(current[item["row"]]["cells"]["D"]["effective"])
-                != sum(
-                    (
-                        _decimal(decision["allocation"])
-                        for decisions_for_charge in decisions.values()
-                        for decision in decisions_for_charge
-                        if decision["sheet_id"] == sheet_id
-                        and decision["fingerprint"]
-                        == _row_fingerprint(current[item["row"]])
-                    ),
-                    Decimal(),
-                )
+                != allocation_totals.get(item["row"], Decimal())
                 for item in resolved
             ):
                 action, reason = "correction", "manual_values_differ"
@@ -265,10 +317,12 @@ def build_historical_preview(
             {
                 "charge_key": key,
                 "observation_id": charge["observation_id"],
+                "observation_ids": [item["observation_id"] for item in grouped_charges],
                 "link_id": link["link_id"] if link else None,
                 "action": action,
                 "reason": reason,
                 "amount": str(amount),
+                "destination_amount": str(destination_amount),
                 "currency": currency,
                 "description": charge["parsed"]["description"],
                 "dates": charge["parsed"]["dates"],
@@ -280,7 +334,7 @@ def build_historical_preview(
                 "indistinguishable_observation_ids": indistinguishable,
                 "candidates": candidate_rows,
                 "accepted_rows": resolved,
-                "provenance": charge["source"],
+                "provenance": [item["source"] for item in grouped_charges],
             }
         )
     counts = Counter(proposal["action"] for proposal in proposals)
@@ -311,33 +365,38 @@ def record_historical_link(
     amount = _decimal(allocation)
     if amount == 0:
         raise ValueError("allocation must be nonzero")
-    registry: dict[str, Any] = (
-        json.loads(path.read_text(encoding="utf-8"))
-        if path.exists()
-        else {"schema_version": VERSION, "links": []}
-    )
-    if registry.get("schema_version") != VERSION or not isinstance(
-        registry.get("links"), list
-    ):
-        raise ValueError("invalid historical registry")
-    entry = {
-        "charge_key": charge_key,
-        "sheet_id": snapshot["sheet_id"],
-        "row": row_number,
-        "fingerprint": _row_fingerprint(row),
-        "allocation": str(amount),
-    }
-    links = [
-        item
-        for item in registry["links"]
-        if not (
-            item["charge_key"] == charge_key
-            and item["sheet_id"] == snapshot["sheet_id"]
-            and item["row"] == row_number
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = path.with_name(path.name + ".lock")
+    with lock_path.open("a+b") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        registry: dict[str, Any] = (
+            json.loads(path.read_text(encoding="utf-8"))
+            if path.exists()
+            else {"schema_version": VERSION, "links": []}
         )
-    ]
-    links.append(entry)
-    registry["links"] = sorted(
-        links, key=lambda item: (item["charge_key"], item["sheet_id"], item["row"])
-    )
-    _write_json(path, registry)
+        if registry.get("schema_version") != VERSION or not isinstance(
+            registry.get("links"), list
+        ):
+            raise ValueError("invalid historical registry")
+        entry = {
+            "charge_key": charge_key,
+            "sheet_id": snapshot["sheet_id"],
+            "row": row_number,
+            "fingerprint": _row_fingerprint(row),
+            "allocation": str(amount),
+        }
+        links = [
+            item
+            for item in registry["links"]
+            if not (
+                item["charge_key"] == charge_key
+                and item["sheet_id"] == snapshot["sheet_id"]
+                and item["row"] == row_number
+            )
+        ]
+        links.append(entry)
+        registry["links"] = sorted(
+            links,
+            key=lambda item: (item["charge_key"], item["sheet_id"], item["row"]),
+        )
+        _write_json(path, registry)
