@@ -75,3 +75,11 @@ coverage checks, decision states, and a deterministic summary. Use
 `write_reconciliation_result` for an atomic JSON file. See the
 [v1 result contract](docs/RECONCILIATION_RESULT_V1.md) for the review interface
 and confirmation boundary. Neither API writes to Google Sheets.
+
+## Historical rows
+
+`load_historical_snapshot`, `build_historical_preview`, and
+`record_historical_link` provide a read-only comparison with manual budget rows
+and a local record of explicitly accepted allocations. See the
+[v1 historical preview contract](docs/HISTORICAL_PREVIEW_V1.md). They do not
+modify the spreadsheet.

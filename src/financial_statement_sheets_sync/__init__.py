@@ -6,6 +6,11 @@ from .bank_candidates import (
     CandidateCase,
     find_bank_candidates,
 )
+from .historical import (
+    build_historical_preview,
+    load_historical_snapshot,
+    record_historical_link,
+)
 from .operations import (
     AmountCheck,
     OperationCandidate,
@@ -28,4 +33,7 @@ __all__ = [
     "load_package",
     "build_reconciliation_result",
     "write_reconciliation_result",
+    "build_historical_preview",
+    "load_historical_snapshot",
+    "record_historical_link",
 ]
