@@ -21,6 +21,10 @@ Python 3.15 is selected by `.python-version`. The input is the processor's
 See [project context](docs/CONTEXT.md) for ownership, current work, and evidence
 limits.
 
+Install hooks with `uv run pre-commit install` once per checkout. Run every hook
+on demand with `uv run pre-commit run --all-files`. The hooks run Ruff lint and
+formatting plus mypy with the repository's current configuration.
+
 ## Shared agent skills
 
 Install the [agent-skills package](https://github.com/EduuardoPerez/agent-skills#install-in-codex).
