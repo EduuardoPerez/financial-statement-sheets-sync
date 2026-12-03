@@ -327,3 +327,48 @@ def test_incomplete_source_holds_even_an_accepted_historical_link(tmp_path):
     )
     assert preview["proposals"][0]["action"] == "pending"
     assert "incomplete_source_coverage" in preview["proposals"][0]["conflicts"]
+
+
+def test_confirmed_funding_signal_cannot_be_imported_as_a_second_expense():
+    from test_bank_candidates import row as observation
+    from test_result import covered
+
+    source = covered(
+        observation("bank-funding", "bank_account", "-25", "2026-01-12", "Funding"),
+        observation(
+            "wallet-inflow",
+            "mercado_pago_balance",
+            "25",
+            "2026-01-12",
+            "Ingreso de dinero",
+            native_ids={"Operación Relacionada": "funding-op"},
+        ),
+        observation(
+            "wallet-payment",
+            "mercado_pago_balance",
+            "-25",
+            "2026-01-12",
+            "Pago",
+            native_ids={"Operación Relacionada": "funding-op"},
+        ),
+    )
+    reviewed = result(source)
+    assert len(reviewed["links"]) == 1
+    reviewed["links"][0]["status"] = "confirmed_reviewed"
+    reviewed["links"][0]["review_context"]["budget_date"] = "2026-01-12"
+    preview = build_import_preview(
+        source,
+        reviewed,
+        snapshot(),
+        rules_document=RULES,
+        choices={
+            "observation:bank-funding": {
+                "category": "Transfer",
+                "instrument": "Wallet",
+                "cutoff": "January",
+            }
+        },
+    )
+    assert preview["proposals"][0]["action"] == "pending"
+    assert "funding_signal_not_purchase" in preview["proposals"][0]["conflicts"]
+    assert preview["effects"] == []
