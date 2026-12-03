@@ -24,6 +24,8 @@ explicit `accept_correction` choice for every charge sharing the row; the
 preview then emits one row effect. It never changes an existing formula or
 other manual field. Wallet transaction, payment and discount observations are
 shown separately; the preview does not decide gross versus net treatment.
+An operation classified as a funding signal remains pending even if its bank
+link was confirmed, because the wallet transfer is not another purchase.
 
 `effects` sums exact Decimal changes by currency, budget month and cutoff.
 Creates add the destination-signed amount. Links have zero effect. Corrections

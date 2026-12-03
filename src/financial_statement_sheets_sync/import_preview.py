@@ -12,32 +12,32 @@ from .historical import (
     _row_fingerprint,
     build_historical_preview,
 )
-from .operations import group_operations
+from .operations import OperationCandidate, group_operations
 from .package import ReconciliationPackage
 
 VERSION = "1.0"
 
 
 def _wallet_components(
-    package: ReconciliationPackage, link: dict[str, Any] | None
+    operations: dict[str, OperationCandidate], link: dict[str, Any] | None
 ) -> list[dict[str, Any]]:
     if link is None:
         return []
     ids = set(link["operation_observation_ids"])
     components = []
-    for operation in group_operations(package):
-        for movement in operation.movements:
-            if not ids.intersection(movement.observation_ids):
-                continue
-            components.append(
-                {
-                    "observation_ids": list(movement.observation_ids),
-                    "role": movement.role,
-                    "amount": movement.amount,
-                    "currency": movement.currency,
-                    "identity_status": movement.identity_status,
-                }
-            )
+    operation = operations[link["operation_candidate_id"]]
+    for movement in operation.movements:
+        if not ids.intersection(movement.observation_ids):
+            continue
+        components.append(
+            {
+                "observation_ids": list(movement.observation_ids),
+                "role": movement.role,
+                "amount": movement.amount,
+                "currency": movement.currency,
+                "identity_status": movement.identity_status,
+            }
+        )
     return sorted(components, key=lambda item: item["observation_ids"])
 
 
@@ -91,6 +91,7 @@ def build_import_preview(
     history = build_historical_preview(package, result, snapshot, registry=registry)
     choices = choices or {}
     links = {item["link_id"]: item for item in result["links"]}
+    operations = {item.candidate_id: item for item in group_operations(package)}
     rows = {item["row"]: item for item in snapshot["rows"]}
     fingerprints: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for row in snapshot["rows"]:
@@ -144,7 +145,13 @@ def build_import_preview(
             ):
                 conflicts.append("manual_fields_required")
                 action = "pending"
-        components = _wallet_components(package, link)
+        components = _wallet_components(operations, link)
+        if (
+            link is not None
+            and operations[link["operation_candidate_id"]].kind == "funding_signal"
+        ):
+            conflicts.append("funding_signal_not_purchase")
+            action = "pending"
         if any(item["currency"] != historical["currency"] for item in components):
             conflicts.append("wallet_currency_conflict")
             action = "pending"
