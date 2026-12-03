@@ -1,0 +1,40 @@
+# Import preview v1
+
+`build_import_preview(package, result, snapshot, rules_document=..., registry=...,
+choices=...)` produces a deterministic, JSON-compatible local artifact. It does
+not contact Google Sheets, record approval, or write a row. The caller must
+re-read the destination into a fresh historical snapshot before building a
+preview. `verify_import_preview` rebuilds the artifact from the current inputs
+and rejects any changed source, manifest, reconciliation result, rules document,
+allocation registry, choice, or destination cell. The artifact includes an
+`inputs_digest` and `preview_digest`; neither is an approval receipt.
+
+Each proposal has a logical `import_key` derived from its charge identity,
+`action` (`create`, `link`, `correction`, or `pending`), reason, conflicts, source
+provenance, source amount and sign, destination amount, currency, dates,
+installment, references, wallet components, historical candidates and accepted
+rows. Existing rows include each input cell's effective value and entered
+formula. A create needs explicit category, instrument and cutoff choices.
+The choices are ephemeral preview inputs and are included in the digest.
+
+Incomplete source coverage, an unresolved historical match, missing manual
+choice, wallet adjustment, currency conflict, formula-entered amount difference, or fractional-cent
+allocation stays pending. Corrections to ordinary numeric amount cells need an
+explicit `accept_correction` choice for every charge sharing the row; the
+preview then emits one row effect. It never changes an existing formula or
+other manual field. Wallet transaction, payment and discount observations are
+shown separately; the preview does not decide gross versus net treatment.
+
+`effects` sums exact Decimal changes by currency, budget month and cutoff.
+Creates add the destination-signed amount. Links have zero effect. Corrections
+use the difference between the full accepted allocation sum and the current
+effective amount once per physical row, even when several charges share it.
+Pending proposals have no effect. These are projected budget changes, not
+sheet write instructions.
+
+Before any later write, a writer must re-read the sheet and invoke
+`verify_import_preview` against the same source, result, rules, registry and
+choices. The controlled-copy tests for import-key placement, protection,
+validation inheritance, formula preservation, stale-write rejection and retry
+idempotence belong to #19. Real-sheet writes still require a current reviewed
+preview and explicit approval.
