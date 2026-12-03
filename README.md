@@ -87,3 +87,8 @@ and confirmation boundary. Neither API writes to Google Sheets.
 and a local record of explicitly accepted allocations. See the
 [v1 historical preview contract](docs/HISTORICAL_PREVIEW_V1.md). They do not
 modify the spreadsheet.
+
+## Import preview
+
+`build_import_preview` and `verify_import_preview` prepare and check a local,
+read-only import artifact. See the [v1 import preview contract](docs/IMPORT_PREVIEW_V1.md).

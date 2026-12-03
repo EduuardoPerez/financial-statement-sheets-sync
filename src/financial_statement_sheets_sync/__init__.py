@@ -11,6 +11,7 @@ from .historical import (
     load_historical_snapshot,
     record_historical_link,
 )
+from .import_preview import build_import_preview, verify_import_preview
 from .operations import (
     AmountCheck,
     OperationCandidate,
@@ -36,4 +37,6 @@ __all__ = [
     "build_historical_preview",
     "load_historical_snapshot",
     "record_historical_link",
+    "build_import_preview",
+    "verify_import_preview",
 ]

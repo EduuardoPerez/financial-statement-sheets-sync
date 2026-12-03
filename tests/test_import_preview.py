@@ -1,0 +1,329 @@
+"""Synthetic tests for the read-only import preview boundary."""
+
+from copy import deepcopy
+
+import pytest
+from test_historical import result, row, snapshot
+from test_result import RULES, pair
+
+from financial_statement_sheets_sync import build_import_preview, verify_import_preview
+
+
+def test_create_requires_manual_fields_and_exposes_source_and_wallet_evidence():
+    source = pair()
+    reviewed = result(source)
+    reviewed["links"][0]["review_context"]["budget_date"] = "2026-01-12"
+    preview = build_import_preview(source, reviewed, snapshot(), rules_document=RULES)
+    item = preview["proposals"][0]
+    assert item["import_key"] == "charge:observation:bank"
+    assert item["action"] == "pending"
+    assert "manual_fields_required" in item["conflicts"]
+    assert item["source_amount"] == "100"
+    assert item["budget_amount"] == "-100"
+    assert item["source_sign"] == "positive"
+    assert item["wallet_components"][0]["observation_ids"] == ["mp"]
+    assert item["wallet_components"][0]["amount"] == "-100"
+    assert preview["effects"] == []
+
+
+def test_selected_create_has_exact_effect_and_rejects_drift():
+    source = pair()
+    reviewed = result(source)
+    reviewed["links"][0]["review_context"]["budget_date"] = "2026-01-12"
+    destination = snapshot()
+    choices = {
+        "observation:bank": {
+            "category": "Food",
+            "instrument": "Card",
+            "cutoff": "January",
+        }
+    }
+    preview = build_import_preview(
+        source, reviewed, destination, rules_document=RULES, choices=choices
+    )
+    assert preview["proposals"][0]["action"] == "create"
+    assert preview["effects"] == [
+        {
+            "currency": "ARS",
+            "budget_month": "2026-01",
+            "cutoff": "January",
+            "amount": "-100",
+        }
+    ]
+    verify_import_preview(
+        preview, source, reviewed, destination, rules_document=RULES, choices=choices
+    )
+    changed = deepcopy(destination)
+    changed["rows"].append(row())
+    with pytest.raises(ValueError, match="stale"):
+        verify_import_preview(
+            preview, source, reviewed, changed, rules_document=RULES, choices=choices
+        )
+    changed_result = deepcopy(reviewed)
+    changed_result["rules_version"] = "2.0"
+    with pytest.raises(ValueError, match="stale"):
+        verify_import_preview(
+            preview,
+            source,
+            changed_result,
+            destination,
+            rules_document=RULES,
+            choices=choices,
+        )
+    changed_rules = deepcopy(RULES)
+    changed_rules["date_policy"]["unknown_timestamp_timezone"] = "local"
+    with pytest.raises(ValueError, match="stale"):
+        verify_import_preview(
+            preview,
+            source,
+            reviewed,
+            destination,
+            rules_document=changed_rules,
+            choices=choices,
+        )
+
+
+def test_existing_formula_is_visible_and_correction_stays_pending(tmp_path):
+    from financial_statement_sheets_sync import record_historical_link
+
+    source = pair()
+    destination = snapshot(row(amount="-99.98", formula="=-50-49.98"))
+    path = tmp_path / "links.json"
+    record_historical_link(
+        path,
+        destination,
+        charge_key="observation:bank",
+        row_number=3,
+        allocation="-100",
+    )
+    import json
+
+    registry = json.loads(path.read_text())
+    preview = build_import_preview(
+        source, result(source), destination, rules_document=RULES, registry=registry
+    )
+    item = preview["proposals"][0]
+    assert item["action"] == "pending"
+    assert "manual_amount_differs" in item["conflicts"]
+    assert item["existing_rows"][0]["amount"] == {
+        "effective": "-99.98",
+        "formula": "=-50-49.98",
+    }
+    assert preview["effects"] == []
+
+
+def test_fractional_cent_split_is_exact_but_not_importable(tmp_path):
+    import json
+
+    from financial_statement_sheets_sync import record_historical_link
+
+    source = pair()
+    destination = snapshot(row(3, amount="-33.333"), row(4, amount="-66.667"))
+    path = tmp_path / "links.json"
+    for number, amount in ((3, "-33.333"), (4, "-66.667")):
+        record_historical_link(
+            path,
+            destination,
+            charge_key="observation:bank",
+            row_number=number,
+            allocation=amount,
+        )
+    preview = build_import_preview(
+        source,
+        result(source),
+        destination,
+        rules_document=RULES,
+        registry=json.loads(path.read_text()),
+    )
+    item = preview["proposals"][0]
+    assert item["action"] == "pending"
+    assert "fractional_cent_allocation" in item["conflicts"]
+    assert preview["effects"] == []
+
+
+def test_combined_row_correction_counts_once_and_preserves_manual_fields(tmp_path):
+    import json
+
+    from test_bank_candidates import row as observation
+    from test_result import covered
+
+    from financial_statement_sheets_sync import record_historical_link
+
+    source = covered(
+        observation("bank-a", "bbva_visa", "40", "2026-01-12", "Shop Alpha"),
+        observation("bank-b", "bbva_visa", "60", "2026-01-12", "Shop Beta"),
+    )
+    destination = snapshot(row(amount="-99", description="Combined", formula=None))
+    path = tmp_path / "links.json"
+    for key, amount in (("observation:bank-a", "-40"), ("observation:bank-b", "-60")):
+        record_historical_link(
+            path, destination, charge_key=key, row_number=3, allocation=amount
+        )
+    registry = json.loads(path.read_text())
+    choices = {
+        key: {"accept_correction": True}
+        for key in ("observation:bank-a", "observation:bank-b")
+    }
+    preview = build_import_preview(
+        source,
+        result(source),
+        destination,
+        rules_document=RULES,
+        registry=registry,
+        choices=choices,
+    )
+    assert len(preview["proposals"]) == 2
+    assert [item["action"] for item in preview["proposals"]] == [
+        "correction",
+        "correction",
+    ]
+    assert preview["effects"] == [
+        {
+            "currency": "ARS",
+            "budget_month": "2026-01",
+            "cutoff": "January",
+            "amount": "-1",
+        }
+    ]
+    assert preview["row_effects"] == [
+        {"row": 3, "current": "-99", "proposed": "-100", "difference": "-1"}
+    ]
+    partial = build_import_preview(
+        source,
+        result(source),
+        destination,
+        rules_document=RULES,
+        registry=registry,
+        choices={"observation:bank-a": {"accept_correction": True}},
+    )
+    assert all(item["action"] == "pending" for item in partial["proposals"])
+    assert partial["effects"] == []
+    invalid_choice = build_import_preview(
+        source,
+        result(source),
+        destination,
+        rules_document=RULES,
+        registry=registry,
+        choices={
+            "observation:bank-a": {"accept_correction": "false"},
+            "observation:bank-b": {"accept_correction": True},
+        },
+    )
+    assert all(item["action"] == "pending" for item in invalid_choice["proposals"])
+    assert invalid_choice["effects"] == []
+
+
+def test_wallet_adjustments_are_separate_and_hold_gross_net_choice():
+    from test_bank_candidates import row as observation
+    from test_result import covered
+
+    source = covered(
+        observation("bank", "bbva_visa", "100", "2026-01-12", "Shop Alpha"),
+        observation(
+            "csv",
+            "mercado_pago_transactions",
+            "-100",
+            "2026-01-11",
+            "Shop Alpha",
+            native_ids={"SOURCE_ID": "op"},
+        ),
+        observation(
+            "payment",
+            "mercado_pago_balance",
+            "-100",
+            "2026-01-11",
+            "Pago",
+            native_ids={"Operación Relacionada": "op"},
+        ),
+        observation(
+            "discount",
+            "mercado_pago_balance",
+            "10",
+            "2026-01-11",
+            "Descuento recibido",
+            native_ids={"Operación Relacionada": "op"},
+        ),
+    )
+    reviewed = result(source)
+    assert reviewed["links"]
+    for link in reviewed["links"]:
+        link["status"] = "confirmed_reviewed"
+        link["review_context"]["budget_date"] = "2026-01-12"
+    preview = build_import_preview(
+        source,
+        reviewed,
+        snapshot(),
+        rules_document=RULES,
+        choices={
+            "observation:bank": {
+                "category": "Food",
+                "instrument": "Card",
+                "cutoff": "January",
+            }
+        },
+    )
+    item = preview["proposals"][0]
+    assert item["action"] == "pending"
+    assert "gross_net_decision_required" in item["conflicts"]
+    assert {part["role"]: part["amount"] for part in item["wallet_components"]} == {
+        "transaction": "-100",
+        "payment": "-100",
+        "discount": "10",
+    }
+    assert preview["effects"] == []
+
+
+def test_correction_with_missing_budget_dimensions_stays_pending(tmp_path):
+    import json
+
+    from financial_statement_sheets_sync import record_historical_link
+
+    source = pair()
+    destination = snapshot(row(amount="-99"))
+    destination["rows"][0]["cells"]["G"]["effective"] = ""
+    path = tmp_path / "links.json"
+    record_historical_link(
+        path,
+        destination,
+        charge_key="observation:bank",
+        row_number=3,
+        allocation="-100",
+    )
+    preview = build_import_preview(
+        source,
+        result(source),
+        destination,
+        rules_document=RULES,
+        registry=json.loads(path.read_text()),
+        choices={"observation:bank": {"accept_correction": True}},
+    )
+    assert preview["proposals"][0]["action"] == "pending"
+    assert "missing_budget_dimensions" in preview["proposals"][0]["conflicts"]
+    assert preview["effects"] == []
+
+
+def test_incomplete_source_holds_even_an_accepted_historical_link(tmp_path):
+    import json
+
+    from financial_statement_sheets_sync import record_historical_link
+
+    source = pair()
+    source.manifest["complete"] = False
+    destination = snapshot(row())
+    path = tmp_path / "links.json"
+    record_historical_link(
+        path,
+        destination,
+        charge_key="observation:bank",
+        row_number=3,
+        allocation="-100",
+    )
+    preview = build_import_preview(
+        source,
+        result(source),
+        destination,
+        rules_document=RULES,
+        registry=json.loads(path.read_text()),
+    )
+    assert preview["proposals"][0]["action"] == "pending"
+    assert "incomplete_source_coverage" in preview["proposals"][0]["conflicts"]
