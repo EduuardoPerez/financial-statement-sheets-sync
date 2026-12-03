@@ -10,8 +10,11 @@ canonical UTF-8 JSON. The result is local review input, not a purchase or a
 Google Sheets import.
 
 The top-level fields are `schema_version`, `source_schema_version`,
-`source_digest`, `rules_version`, `source_complete`, `links`, `cases`, and
-`summary`. Each link has a `link_id` derived from relationship type and sorted
+`source_digest`, `source_manifest_digest`, `rules_version`, `source_complete`,
+`links`, `cases`, and `summary`. The manifest digest covers coverage and file
+diagnostics as well as the movement reference, allowing downstream previews to
+reject a result after source coverage changes. Each link has a `link_id`
+derived from relationship type and sorted
 bank and operation participants. A participant uses its source system and
 confirmed source key; otherwise it uses its observation ID. Source movement,
 link, purchase, installment charge, and future import row are separate

@@ -344,6 +344,7 @@ def build_reconciliation_result(
         "schema_version": RESULT_VERSION,
         "source_schema_version": package.manifest.get("schema_version", "1.0"),
         "source_digest": package.manifest.get("movements", {}).get("sha256"),
+        "source_manifest_digest": _digest(package.manifest),
         "rules_version": rules_version,
         "source_complete": package.manifest.get("complete", False),
         "links": links,
