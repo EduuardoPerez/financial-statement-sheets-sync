@@ -85,10 +85,16 @@ def build_import_preview(
     registry: dict[str, Any] | None = None,
     choices: dict[str, dict[str, Any]] | None = None,
     control_relations: list[dict[str, Any]] | None = None,
+    free_rows: list[int] | None = None,
 ) -> dict[str, Any]:
     """Build a review artifact; no approval state or spreadsheet write occurs."""
     if rules_document.get("version") != result.get("rules_version"):
         raise ValueError("rules document version differs from reconciliation result")
+    if free_rows is not None and (
+        len(free_rows) != len(set(free_rows))
+        or any(type(number) is not int or number < 3 for number in free_rows)
+    ):
+        raise ValueError("invalid free row inventory")
     history = build_historical_preview(package, result, snapshot, registry=registry)
     choices = choices or {}
     links = {item["link_id"]: item for item in result["links"]}
@@ -123,6 +129,13 @@ def build_import_preview(
             conflicts.append("incomplete_source_coverage")
             action = "pending"
         if action == "correction":
+            accepted_numbers = {entry["row"] for entry in historical["accepted_rows"]}
+            if any(
+                relation["row"] in accepted_numbers
+                for relation in (control_relations or [])
+            ):
+                conflicts.append("existing_control_allocation")
+                action = "pending"
             if any(
                 not _has_budget_dimensions(item)
                 for item in existing
@@ -202,8 +215,18 @@ def build_import_preview(
                 "category": choice.get("category") if action == "create" else None,
                 "instrument": choice.get("instrument") if action == "create" else None,
                 "cutoff": choice.get("cutoff") if action == "create" else None,
+                "target_row": None,
             }
         )
+    if free_rows is not None:
+        for item, number in zip(
+            sorted(
+                (item for item in proposals if item["action"] == "create"),
+                key=lambda item: item["import_key"],
+            ),
+            sorted(free_rows),
+        ):
+            item["target_row"] = number
     by_key = {item["charge_key"]: item for item in proposals}
     for row_number, charge_keys in row_charge_keys.items():
         if any(
@@ -260,9 +283,11 @@ def build_import_preview(
                 "choices": choices,
                 "snapshot": snapshot,
                 "control_relations": control_relations or [],
+                "free_rows": free_rows,
             }
         ),
         "control_relations_digest": _digest(control_relations or []),
+        "free_rows_digest": _digest(free_rows) if free_rows is not None else None,
         "proposals": proposals,
         "effects": rendered_effects,
         "row_effects": row_effects,
@@ -282,8 +307,9 @@ def verify_import_preview(
     registry: dict[str, Any] | None = None,
     choices: dict[str, dict[str, Any]] | None = None,
     control_relations: list[dict[str, Any]] | None = None,
+    free_rows: list[int] | None = None,
 ) -> None:
-    """Reject an artifact if any source, rule, allocation, choice or cell drifted."""
+    """Reject an artifact if source, choices, cells, or control state drifted."""
     try:
         fresh = build_import_preview(
             package,
@@ -293,6 +319,7 @@ def verify_import_preview(
             registry=registry,
             choices=choices,
             control_relations=control_relations,
+            free_rows=free_rows,
         )
     except ValueError as exc:
         raise ValueError("stale or invalid import preview inputs") from exc

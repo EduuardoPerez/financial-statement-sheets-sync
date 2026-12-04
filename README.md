@@ -98,8 +98,8 @@ read-only import artifact. See the [v1 import preview contract](docs/IMPORT_PREV
 `GoogleSheetsGateway` in `google_gateway.py` reads the live destination and
 uses a local OAuth desktop client. `apply_import_preview` in `writer.py`
 requires an approved preview digest and exact import keys, rechecks the live
-snapshot and control relations, writes one atomic Sheets batch, and reads the
-result back. See the
+snapshot, control relations, and approved physical rows. It writes one atomic
+Sheets batch and reads the result back. See the
 [controlled-copy procedure](docs/CONTROLLED_COPY_WRITES.md) for the private
 control tab, approval steps, and uncertain-result recovery. Production writes
 are not part of this workflow.

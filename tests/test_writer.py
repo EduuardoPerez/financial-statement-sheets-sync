@@ -80,7 +80,12 @@ def create_case():
         }
     }
     preview = build_import_preview(
-        source, reviewed, destination, rules_document=RULES, choices=choices
+        source,
+        reviewed,
+        destination,
+        rules_document=RULES,
+        choices=choices,
+        free_rows=[487, 488],
     )
     return source, reviewed, destination, choices, preview
 
@@ -184,10 +189,196 @@ def test_current_control_relations_can_be_bound_into_a_new_preview():
         rules_document=RULES,
         choices=choices,
         control_relations=sheet.relations,
+        free_rows=sheet.free_rows,
     )
 
     assert write(sheet, source, reviewed, preview, choices)["status"] == "applied"
     assert len(sheet.relations) == 2
+
+
+def test_create_rejects_changed_free_row_validation_after_preview():
+    source, reviewed, destination, choices, _ = create_case()
+    preview = build_import_preview(
+        source,
+        reviewed,
+        destination,
+        rules_document=RULES,
+        choices=choices,
+        free_rows=[487, 488],
+    )
+    sheet = FakeSheet(destination)
+    sheet.free_rows.remove(487)
+
+    with pytest.raises(ValueError, match="stale"):
+        write(sheet, source, reviewed, preview, choices)
+
+    assert sheet.batches == []
+
+
+def test_reordering_approved_create_keys_keeps_previewed_physical_rows():
+    from test_bank_candidates import row as observation
+    from test_result import covered
+
+    source = covered(
+        observation("bank-a", "bbva_visa", "20", "2026-01-12", "Shop Alpha"),
+        observation(
+            "wallet-a",
+            "mercado_pago_transactions",
+            "-20",
+            "2026-01-11",
+            "Shop Alpha",
+            native_ids={"SOURCE_ID": "a"},
+        ),
+        observation("bank-b", "bbva_visa", "30", "2026-03-12", "Shop Beta"),
+        observation(
+            "wallet-b",
+            "mercado_pago_transactions",
+            "-30",
+            "2026-03-11",
+            "Shop Beta",
+            native_ids={"SOURCE_ID": "b"},
+        ),
+    )
+    reviewed = result(source)
+    for link in reviewed["links"]:
+        link["review_context"]["budget_date"] = (
+            "2026-01-12" if "bank-a" in link["bank_observation_ids"] else "2026-03-12"
+        )
+    choices = {
+        key: {"category": "Groceries", "instrument": "Card", "cutoff": "January"}
+        for key in ("observation:bank-a", "observation:bank-b")
+    }
+    destination = snapshot()
+    preview = build_import_preview(
+        source,
+        reviewed,
+        destination,
+        rules_document=RULES,
+        choices=choices,
+        free_rows=[487, 488],
+    )
+    sheet = FakeSheet(destination)
+    outcome = apply_import_preview(
+        sheet,
+        preview,
+        source,
+        reviewed,
+        rules_document=RULES,
+        choices=choices,
+        approved_digest=preview["preview_digest"],
+        approved_keys=["charge:observation:bank-b", "charge:observation:bank-a"],
+    )
+
+    assert outcome["rows"] == {
+        "charge:observation:bank-a": [487],
+        "charge:observation:bank-b": [488],
+    }
+
+
+def test_retry_rejects_formula_replacing_created_manual_value():
+    source, reviewed, destination, choices, preview = create_case()
+    sheet = FakeSheet(destination)
+    write(sheet, source, reviewed, preview, choices)
+    created = next(item for item in sheet.destination["rows"] if item["row"] == 487)
+    created["cells"]["H"] = {"effective": "Groceries", "formula": '="Groceries"'}
+
+    with pytest.raises(ValueError, match="uncertain"):
+        write(sheet, source, reviewed, preview, choices)
+
+    assert len(sheet.batches) == 1
+
+
+def test_retry_rejects_same_created_values_at_a_different_row():
+    source, reviewed, destination, choices, preview = create_case()
+    sheet = FakeSheet(destination)
+    write(sheet, source, reviewed, preview, choices)
+    moved = deepcopy(
+        next(item for item in sheet.destination["rows"] if item["row"] == 487)
+    )
+    moved["row"] = 488
+    sheet.destination["rows"].append(moved)
+    sheet.relations[0]["row"] = 488
+
+    with pytest.raises(ValueError, match="conflict|uncertain"):
+        write(sheet, source, reviewed, preview, choices)
+
+    assert len(sheet.batches) == 1
+
+
+def test_correction_rejects_unreviewed_remote_allocation(tmp_path):
+    from financial_statement_sheets_sync import record_historical_link
+
+    source = pair()
+    reviewed = result(source)
+    destination = snapshot(row(amount="-99"))
+    path = tmp_path / "links.json"
+    record_historical_link(
+        path,
+        destination,
+        charge_key="observation:bank",
+        row_number=3,
+        allocation="-100",
+    )
+    registry = json.loads(path.read_text())
+    choices = {"observation:bank": {"accept_correction": True}}
+    sheet = FakeSheet(destination)
+    sheet.relations.append(
+        {"import_key": "charge:another-charge", "row": 3, "allocation": "-20"}
+    )
+    preview = build_import_preview(
+        source,
+        reviewed,
+        destination,
+        rules_document=RULES,
+        registry=registry,
+        choices=choices,
+        control_relations=sheet.relations,
+    )
+
+    assert preview["proposals"][0]["action"] == "pending"
+    assert "existing_control_allocation" in preview["proposals"][0]["conflicts"]
+    with pytest.raises(ValueError, match="pending"):
+        write(sheet, source, reviewed, preview, choices, registry)
+
+    assert sheet.batches == []
+
+
+def test_retry_rejects_changed_amount_on_split_row_without_effect(tmp_path):
+    from financial_statement_sheets_sync import record_historical_link
+
+    source = pair()
+    reviewed = result(source)
+    destination = snapshot(row(3, amount="-40"), row(4, amount="-59"))
+    path = tmp_path / "links.json"
+    for number, allocation in ((3, "-40"), (4, "-60")):
+        record_historical_link(
+            path,
+            destination,
+            charge_key="observation:bank",
+            row_number=number,
+            allocation=allocation,
+        )
+    registry = json.loads(path.read_text())
+    choices = {"observation:bank": {"accept_correction": True}}
+    preview = build_import_preview(
+        source,
+        reviewed,
+        destination,
+        rules_document=RULES,
+        registry=registry,
+        choices=choices,
+    )
+    sheet = FakeSheet(destination)
+    assert (
+        write(sheet, source, reviewed, preview, choices, registry)["status"]
+        == "applied"
+    )
+    sheet.destination["rows"][0]["cells"]["D"]["effective"] = "-41"
+
+    with pytest.raises(ValueError, match="uncertain"):
+        write(sheet, source, reviewed, preview, choices, registry)
+
+    assert len(sheet.batches) == 1
 
 
 def test_shared_row_correction_writes_d_once_and_preserves_other_fields(tmp_path):

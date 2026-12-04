@@ -65,7 +65,7 @@ def _same_row(actual: dict[str, Any], expected: dict[str, str]) -> bool:
         if column == "D":
             if "formula" in found or _decimal(found["effective"]) != _decimal(value):
                 return False
-        elif str(found["effective"]) != value:
+        elif "formula" in found or str(found["effective"]) != value:
             return False
     return True
 
@@ -112,11 +112,17 @@ def apply_import_preview(
         raise ValueError("pending proposals cannot be written")
     if any(item["action"] not in {"create", "link", "correction"} for item in selected):
         raise ValueError("unsupported import action")
+    if any(
+        item["action"] == "create" and type(item.get("target_row")) is not int
+        for item in selected
+    ):
+        raise ValueError("create preview lacks a verified target row")
 
     current, relations, free_rows = sheet.read()
     if current["sheet_id"] != preview["sheet_id"]:
         raise ValueError("destination differs from preview")
     rows = {item["row"]: item for item in current["rows"]}
+    effect_rows = {effect["row"] for effect in preview["row_effects"]}
     approved_rows: dict[str, list[int]] = {}
     already_applied = True
     for item in selected:
@@ -132,6 +138,8 @@ def apply_import_preview(
                         "import key conflicts with another row or allocation"
                     )
                 number = next(iter(found))
+                if number != item["target_row"]:
+                    raise ValueError("import key conflicts with approved target row")
                 if number not in rows or not _same_row(
                     rows[number], _expected_create(item)
                 ):
@@ -158,7 +166,9 @@ def apply_import_preview(
                         raise ValueError("uncertain prior write: row missing")
                     for column, prior in original.items():
                         if column in {"row", "fingerprint"} or (
-                            column == "amount" and item["action"] == "correction"
+                            column == "amount"
+                            and item["action"] == "correction"
+                            and number in effect_rows
                         ):
                             continue
                         letter = {
@@ -197,11 +207,12 @@ def apply_import_preview(
         registry=registry,
         choices=choices,
         control_relations=relations,
+        free_rows=free_rows if preview.get("free_rows_digest") is not None else None,
     )
     data_sheet, control_sheet = sheet.sheet_ids()
     requests: list[dict[str, Any]] = []
     control_row = len(relations) + 2
-    available = iter(sorted(free_rows))
+    available = set(free_rows)
     for item in selected:
         key = item["import_key"]
         if _relations_for(relations, key):
@@ -209,10 +220,10 @@ def apply_import_preview(
                 "uncertain prior write: relation exists before input change"
             )
         if item["action"] == "create":
-            try:
-                number = next(available)
-            except StopIteration as exc:
-                raise ValueError("no verified free input row") from exc
+            number = item["target_row"]
+            if number not in available:
+                raise ValueError("stale or unavailable approved target row")
+            available.remove(number)
             expected = _expected_create(item)
             requests.extend(
                 [
@@ -272,7 +283,7 @@ def apply_import_preview(
         if current_row is None:
             raise ValueError("uncertain write result: existing row disappeared")
         for column, cell in before["cells"].items():
-            if column == "D" and number in correction_rows:
+            if column == "D" and number in correction_rows and number in effect_rows:
                 continue
             if current_row["cells"][column] != cell:
                 raise ValueError("uncertain write result: manual field changed")

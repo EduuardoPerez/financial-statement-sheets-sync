@@ -141,6 +141,81 @@ def test_unvalidated_empty_row_is_not_available():
     assert parse_sheet_state(response, "copy-id")[2] == []
 
 
+def test_control_formula_with_empty_result_is_not_treated_as_free():
+    response = {
+        "sheets": [
+            {"properties": {"title": "Transacciones ARS"}, "data": [{"startRow": 2}]},
+            {
+                "properties": {"title": "_Import Control"},
+                "data": [
+                    {
+                        "startRow": 0,
+                        "rowData": [
+                            {
+                                "values": [
+                                    {"userEnteredValue": {"stringValue": name}}
+                                    for name in ("import_key", "row", "allocation")
+                                ]
+                            },
+                            {
+                                "values": [
+                                    {
+                                        "userEnteredValue": {
+                                            "formulaValue": '=IF(TRUE,"","")'
+                                        }
+                                    }
+                                ]
+                            },
+                        ],
+                    }
+                ],
+            },
+        ]
+    }
+
+    with pytest.raises(ValueError, match="control"):
+        parse_sheet_state(response, "copy-id")
+
+
+def test_control_formula_with_nonempty_result_is_not_a_literal_relation():
+    response = {
+        "sheets": [
+            {"properties": {"title": "Transacciones ARS"}, "data": [{"startRow": 2}]},
+            {
+                "properties": {"title": "_Import Control"},
+                "data": [
+                    {
+                        "startRow": 0,
+                        "rowData": [
+                            {
+                                "values": [
+                                    {"userEnteredValue": {"stringValue": name}}
+                                    for name in ("import_key", "row", "allocation")
+                                ]
+                            },
+                            {
+                                "values": [
+                                    {
+                                        "userEnteredValue": {
+                                            "formulaValue": '="charge:a"'
+                                        },
+                                        "effectiveValue": {"stringValue": "charge:a"},
+                                    },
+                                    {"effectiveValue": {"numberValue": 3}},
+                                    {"effectiveValue": {"stringValue": "-100"}},
+                                ]
+                            },
+                        ],
+                    }
+                ],
+            },
+        ]
+    }
+
+    with pytest.raises(ValueError, match="control"):
+        parse_sheet_state(response, "copy-id")
+
+
 def test_protected_input_columns_block_writer():
     sheet = {
         "protectedRanges": [

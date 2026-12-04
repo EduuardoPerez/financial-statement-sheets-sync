@@ -31,11 +31,11 @@ stop and rebuild the preview after investigating the discrepancy.
 1. Read the copy into a current historical snapshot with
    `GoogleSheetsGateway.read()`. Build an import preview from the current
    package, result, rules, registry, choices, that snapshot, and the current
-   `_Import Control` relations. Keep the
-   complete artifact private.
+   `_Import Control` relations and verified free-row inventory. Keep the complete
+   artifact private.
 2. Review every selected proposal, its source evidence, sign, exact allocation,
-   destination row or free row, month and cutoff effects, manual fields, and
-   unresolved conflicts. Confirm that every selected action is `create`, `link`,
+   exact `target_row` for each create, month and cutoff effects, manual fields,
+   and unresolved conflicts. Confirm that every selected action is `create`, `link`,
    or `correction`. Pending actions never write. For a shared-row correction,
    approve every charge involved in that row.
 3. Record approval separately as the literal `preview_digest` and the exact
@@ -44,8 +44,8 @@ stop and rebuild the preview after investigating the discrepancy.
 4. The writer reads the destination again, verifies the preview, checks control
    relations and free rows, and sends one `spreadsheets.batchUpdate` for the
    selected group. It reads back the input cells and control records before
-   returning `applied`. Creation writes A:E and G:H of a free row. Linkage
-   writes only control records. Correction writes only D once per row. Spill
+   returning `applied`. Creation writes A:E and G:H of the approved free row.
+   Linkage writes only control records. Correction writes only D once per row. Spill
    formulas in F and I:K and unrelated manual values remain untouched.
 
 The target row's date is sent as a Sheets date serial so dependent `YEAR` and
@@ -53,7 +53,15 @@ The target row's date is sent as a Sheets date serial so dependent `YEAR` and
 does not change formatting or validation rules on existing cells. Confirm that
 free rows inherit the required date format and C, E, G, H validations before
 approving a create. A protected or otherwise incompatible range needs a new
-write map and a fresh preview before proceeding.
+write map and a fresh preview before proceeding. A correction stays pending if
+its row already has a live control allocation; investigate all linked charges
+before changing a shared manual amount.
+
+Keep the controlled copy exclusive to this run while applying a preview: close
+other editors and do not run another importer for the same copy. The Sheets API
+has no compare-and-swap guard across the read and batch update, so a concurrent
+edit in that interval cannot be ruled out by the writer's readback. If exclusive
+access cannot be assured, stop before writing.
 
 ## Readback and uncertain results
 

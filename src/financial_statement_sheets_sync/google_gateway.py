@@ -122,8 +122,17 @@ def parse_sheet_state(
     empty_control_row = False
     for offset, item in enumerate(control_rows[1:], 2):
         values = item.get("values", [])
+        if any(
+            "formulaValue" in cell.get("userEnteredValue", {}) for cell in values[:3]
+        ):
+            raise ValueError(f"control relation contains a formula on row {offset}")
         entries = [_value(values[i]) if i < len(values) else "" for i in range(3)]
         if not any(entries):
+            if any(
+                cell.get("userEnteredValue") or cell.get("effectiveValue")
+                for cell in values[:3]
+            ):
+                raise ValueError(f"unexpected control value on row {offset}")
             empty_control_row = True
             continue
         if empty_control_row:
