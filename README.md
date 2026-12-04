@@ -1,8 +1,8 @@
 # Financial statement Sheets sync
 
 A local Python component for reconciliation and reviewed Google Sheets import
-preparation. This repository currently contains the development scaffold and
-task context; reconciliation and Sheets writes are not implemented.
+preparation. A reusable writer can apply explicitly approved import previews
+to a controlled test copy through local OAuth.
 
 ## Setup
 
@@ -92,3 +92,14 @@ modify the spreadsheet.
 
 `build_import_preview` and `verify_import_preview` prepare and check a local,
 read-only import artifact. See the [v1 import preview contract](docs/IMPORT_PREVIEW_V1.md).
+
+## Controlled-copy writes
+
+`GoogleSheetsGateway` in `google_gateway.py` reads the live destination and
+uses a local OAuth desktop client. `apply_import_preview` in `writer.py`
+requires an approved preview digest and exact import keys, rechecks the live
+snapshot, control relations, and approved physical rows. It writes one atomic
+Sheets batch and reads the result back. See the
+[controlled-copy procedure](docs/CONTROLLED_COPY_WRITES.md) for the private
+control tab, approval steps, and uncertain-result recovery. Production writes
+are not part of this workflow.
