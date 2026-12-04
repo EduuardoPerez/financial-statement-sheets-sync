@@ -84,6 +84,7 @@ def build_import_preview(
     rules_document: dict[str, Any],
     registry: dict[str, Any] | None = None,
     choices: dict[str, dict[str, Any]] | None = None,
+    control_relations: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Build a review artifact; no approval state or spreadsheet write occurs."""
     if rules_document.get("version") != result.get("rules_version"):
@@ -258,8 +259,10 @@ def build_import_preview(
                 "registry": registry or {"schema_version": VERSION, "links": []},
                 "choices": choices,
                 "snapshot": snapshot,
+                "control_relations": control_relations or [],
             }
         ),
+        "control_relations_digest": _digest(control_relations or []),
         "proposals": proposals,
         "effects": rendered_effects,
         "row_effects": row_effects,
@@ -278,6 +281,7 @@ def verify_import_preview(
     rules_document: dict[str, Any],
     registry: dict[str, Any] | None = None,
     choices: dict[str, dict[str, Any]] | None = None,
+    control_relations: list[dict[str, Any]] | None = None,
 ) -> None:
     """Reject an artifact if any source, rule, allocation, choice or cell drifted."""
     try:
@@ -288,6 +292,7 @@ def verify_import_preview(
             rules_document=rules_document,
             registry=registry,
             choices=choices,
+            control_relations=control_relations,
         )
     except ValueError as exc:
         raise ValueError("stale or invalid import preview inputs") from exc

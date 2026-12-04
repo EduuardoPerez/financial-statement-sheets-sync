@@ -1,12 +1,14 @@
 # Import preview v1
 
 `build_import_preview(package, result, snapshot, rules_document=..., registry=...,
-choices=...)` produces a deterministic, JSON-compatible local artifact. It does
+choices=..., control_relations=...)` produces a deterministic, JSON-compatible local artifact. It does
 not contact Google Sheets, record approval, or write a row. The caller must
 re-read the destination into a fresh historical snapshot before building a
 preview. `verify_import_preview` rebuilds the artifact from the current inputs
 and rejects any changed source, manifest, reconciliation result, rules document,
-allocation registry, choice, or destination cell. The artifact includes an
+allocation registry, choice, destination cell, or physical control relation. The
+caller must supply the current `_Import Control` relations when building a
+preview for a copy that already has imports. The artifact includes an
 `inputs_digest` and `preview_digest`; neither is an approval receipt.
 
 Each proposal has a logical `import_key` derived from its charge identity,
