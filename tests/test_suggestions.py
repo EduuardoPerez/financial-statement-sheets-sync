@@ -1,3 +1,4 @@
+import hashlib
 import json
 
 import pytest
@@ -225,3 +226,23 @@ def test_cli_writes_deterministic_report(tmp_path):
     assert json.loads(first)["suggestions"][0]["action"] == "confirm"
     assert main([str(target), str(precedents), "--output", str(output)]) == 0
     assert output.read_bytes() == first
+
+
+def test_report_digest_tracks_canonical_effective_history():
+    target = result(link("target"))
+    examples = [precedent(link(i)) for i in range(3)]
+    original = build_suggestions(target, history(*examples))
+    expected = hashlib.sha256(
+        json.dumps(
+            examples, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+        ).encode()
+    ).hexdigest()
+    assert original["schema_version"] == "1.1"
+    assert original["history_digest"] == expected
+    assert (
+        build_suggestions(target, history(*reversed(examples)))["history_digest"]
+        == expected
+    )
+    assert (
+        build_suggestions(target, history(*examples[:2]))["history_digest"] != expected
+    )

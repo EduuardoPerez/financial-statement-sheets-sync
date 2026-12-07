@@ -88,8 +88,9 @@ only when at least three independent human cases have the same relationship,
 source systems, evidence, conflicts, coverage, alternatives, rule version, and
 installment condition, with no opposing decision. Confirmation also requires
 verified link coverage, compatible source signs, and sufficient amount and
-reference evidence. The report contains precedent case IDs and a digest of the
-exact result. It does not record decisions or write to Sheets.
+reference evidence. Report version `1.1` contains precedent case IDs, a digest
+of the exact result, and a canonical digest of the exported effective history.
+It does not record decisions or write to Sheets.
 
 Generate a private, deterministic report with:
 
@@ -100,8 +101,9 @@ uv run python -m financial_statement_sheets_sync.suggestions \
 ```
 
 Pass that report to the processor's `review --suggestions` option. Recreate it
-whenever the result or rules change. Keep the history and report under the
-ignored `output/` directory; they may contain private source details.
+whenever the result, rules, or effective review history change. Keep the
+history and report under the ignored `output/` directory; they may contain
+private source details.
 
 ## Historical rows
 

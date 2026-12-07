@@ -230,8 +230,11 @@ def build_suggestions(
                 )
     counts = Counter(item["case_id"] for item in suggestions)
     return {
-        "schema_version": "1.0",
+        "schema_version": "1.1",
         "result_digest": hashlib.sha256(_canonical(result)).hexdigest(),
+        "history_digest": hashlib.sha256(
+            _canonical(sorted(history["cases"], key=lambda item: item["case_id"]))
+        ).hexdigest(),
         "suggestions": sorted(
             (item for item in suggestions if counts[item["case_id"]] == 1),
             key=lambda item: (item["case_id"], item["link_id"]),
