@@ -80,6 +80,29 @@ coverage checks, decision states, and a deterministic summary. Use
 [v1 result contract](docs/RECONCILIATION_RESULT_V1.md) for the review interface
 and confirmation boundary. Neither API writes to Google Sheets.
 
+## Review suggestions
+
+`build_suggestions(result, history)` consumes a local reconciliation result and
+the processor's `review-history` export. It suggests `confirm` or `separate`
+only when at least three independent human cases have the same relationship,
+source systems, evidence, conflicts, coverage, alternatives, rule version, and
+installment condition, with no opposing decision. Confirmation also requires
+verified link coverage, compatible source signs, and sufficient amount and
+reference evidence. The report contains precedent case IDs and a digest of the
+exact result. It does not record decisions or write to Sheets.
+
+Generate a private, deterministic report with:
+
+```sh
+uv run python -m financial_statement_sheets_sync.suggestions \
+  output/result.json output/review-history.json \
+  --output output/suggestions.json
+```
+
+Pass that report to the processor's `review --suggestions` option. Recreate it
+whenever the result or rules change. Keep the history and report under the
+ignored `output/` directory; they may contain private source details.
+
 ## Historical rows
 
 `load_historical_snapshot`, `build_historical_preview`, and
