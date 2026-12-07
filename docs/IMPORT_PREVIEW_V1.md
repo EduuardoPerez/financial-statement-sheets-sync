@@ -12,7 +12,9 @@ caller must supply the current `_Import Control` relations when building a
 preview for a copy that already has imports. Supply the gateway's current
 `free_rows` when preparing a writable `create`: each create proposal then binds
 one physical `target_row`, and the free-row inventory enters the digest. A
-create without a bound target cannot be written. The artifact includes a
+create without a bound target cannot be written. A physically empty row with
+an existing control relation is rejected instead of reused. The artifact
+includes a
 `review_inputs_digest` covering the package, reconciliation result, rules,
 allocation registry, and review choices. The separate `inputs_digest` also
 covers the destination snapshot, control relations, and free-row inventory.
@@ -25,7 +27,8 @@ Each proposal has a logical `import_key` derived from its charge identity,
 provenance, source amount and sign, destination amount, currency, dates,
 installment, references, wallet components, historical candidates and accepted
 rows. Existing rows include each input cell's effective value and entered
-formula. A create needs explicit category, instrument and cutoff choices.
+formula; date and amount cells also retain the entered value type when read
+from Sheets. A create needs explicit category, instrument and cutoff choices.
 The choices are ephemeral preview inputs and are included in the digest.
 
 Incomplete source coverage, an unresolved historical match, missing manual
@@ -47,8 +50,9 @@ sheet write instructions.
 
 Before a first write, the writer re-reads the sheet and invokes
 `verify_import_preview` against the same source, result, rules, registry and
-choices. On retry, it checks `review_inputs_digest` before returning
-`already_applied`, then confirms the approved control relations and affected
-cells still match. A retry does not require the sheet to return to its
+choices. On retry, it checks `review_inputs_digest`, approved control relations,
+and affected cells before returning `already_applied`. The created date and
+amount, or corrected amount, must remain numeric cells; equal-looking text is
+not the approved effect. A retry does not require the sheet to return to its
 pre-write state. Real-sheet writes still require a current reviewed preview
 and explicit approval.

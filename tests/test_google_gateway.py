@@ -20,6 +20,7 @@ def test_parse_state_keeps_formula_and_finds_only_empty_input_rows():
                             {
                                 "values": [
                                     {
+                                        "userEnteredValue": {"numberValue": 46034},
                                         "formattedValue": "2026-01-12",
                                         "effectiveValue": {"numberValue": 46034},
                                     },
@@ -102,10 +103,14 @@ def test_parse_state_keeps_formula_and_finds_only_empty_input_rows():
     }
     destination, relations, free = parse_sheet_state(response, "copy-id")
     assert destination["sheet_id"] == "copy-id"
-    assert destination["rows"][0]["cells"]["A"] == {"effective": "2026-01-12"}
+    assert destination["rows"][0]["cells"]["A"] == {
+        "effective": "2026-01-12",
+        "value_type": "numberValue",
+    }
     assert destination["rows"][0]["cells"]["D"] == {
         "effective": "-100",
         "formula": "=-40-60",
+        "value_type": "formulaValue",
     }
     assert free == [4]
     assert relations == [{"import_key": "charge:a", "row": 3, "allocation": "-100"}]
@@ -139,6 +144,72 @@ def test_unvalidated_empty_row_is_not_available():
         ]
     }
     assert parse_sheet_state(response, "copy-id")[2] == []
+
+
+def test_parse_state_distinguishes_numeric_inputs_from_equal_looking_text():
+    def response(date_value, amount_value):
+        return {
+            "sheets": [
+                {
+                    "properties": {"title": "Transacciones ARS"},
+                    "data": [
+                        {
+                            "startRow": 2,
+                            "rowData": [
+                                {
+                                    "values": [
+                                        {
+                                            "userEnteredValue": date_value,
+                                            "effectiveValue": date_value,
+                                            "formattedValue": "2026-01-12",
+                                        },
+                                        {
+                                            "effectiveValue": {
+                                                "stringValue": "Synthetic"
+                                            }
+                                        },
+                                        {"effectiveValue": {"stringValue": "ARS"}},
+                                        {
+                                            "userEnteredValue": amount_value,
+                                            "effectiveValue": amount_value,
+                                        },
+                                    ]
+                                }
+                            ],
+                        }
+                    ],
+                },
+                {
+                    "properties": {"title": "_Import Control"},
+                    "data": [
+                        {
+                            "rowData": [
+                                {
+                                    "values": [
+                                        {"userEnteredValue": {"stringValue": name}}
+                                        for name in ("import_key", "row", "allocation")
+                                    ]
+                                }
+                            ]
+                        }
+                    ],
+                },
+            ]
+        }
+
+    numeric = parse_sheet_state(
+        response({"numberValue": 46034}, {"numberValue": -100}), "copy-id"
+    )[0]["rows"][0]["cells"]
+    text = parse_sheet_state(
+        response({"stringValue": "2026-01-12"}, {"stringValue": "-100"}),
+        "copy-id",
+    )[0]["rows"][0]["cells"]
+    assert numeric["A"]["effective"] == text["A"]["effective"]
+    assert numeric["D"]["effective"] == text["D"]["effective"]
+    assert numeric["A"]["value_type"] == "numberValue"
+    assert numeric["D"]["value_type"] == "numberValue"
+    assert text["A"]["value_type"] == "stringValue"
+    assert text["D"]["value_type"] == "stringValue"
 
 
 def test_control_formula_with_empty_result_is_not_treated_as_free():

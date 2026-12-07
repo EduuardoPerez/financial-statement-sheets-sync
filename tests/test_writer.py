@@ -53,6 +53,8 @@ class FakeSheet:
                                 date(1899, 12, 30) + timedelta(days=effective)
                             ).isoformat()
                         current["cells"][letter] = {"effective": str(effective)}
+                        if letter in {"A", "D"}:
+                            current["cells"][letter]["value_type"] = next(iter(value))
             elif target["sheetId"] == 2:
                 values = update["rows"][0]["values"]
                 self.relations.append(
@@ -215,6 +217,49 @@ def test_new_control_relation_after_preview_rejects_unwritten_create():
         write(sheet, source, reviewed, preview, choices)
 
     assert sheet.batches == []
+
+
+def test_controlled_free_row_cannot_be_assigned_to_another_charge():
+    source, reviewed, destination, choices, _ = create_case()
+    sheet = FakeSheet(destination)
+    sheet.relations.append(
+        {"import_key": "charge:another-charge", "row": 487, "allocation": "-23"}
+    )
+    with pytest.raises(ValueError, match="free row|control relation"):
+        build_import_preview(
+            source,
+            reviewed,
+            destination,
+            rules_document=RULES,
+            choices=choices,
+            control_relations=sheet.relations,
+            free_rows=sheet.free_rows,
+        )
+    assert sheet.batches == []
+
+
+def test_retry_rejects_another_key_on_approved_row():
+    source, reviewed, destination, choices, preview = create_case()
+    sheet = FakeSheet(destination)
+    assert write(sheet, source, reviewed, preview, choices)["status"] == "applied"
+    sheet.relations.append(
+        {"import_key": "charge:another-charge", "row": 487, "allocation": "-23"}
+    )
+    with pytest.raises(ValueError, match="another import key|control relation"):
+        write(sheet, source, reviewed, preview, choices)
+    assert len(sheet.batches) == 1
+
+
+@pytest.mark.parametrize("column", ["A", "D"])
+def test_retry_rejects_created_numeric_cell_replaced_with_text(column):
+    source, reviewed, destination, choices, preview = create_case()
+    sheet = FakeSheet(destination)
+    assert write(sheet, source, reviewed, preview, choices)["status"] == "applied"
+    created = next(item for item in sheet.destination["rows"] if item["row"] == 487)
+    created["cells"][column]["value_type"] = "stringValue"
+    with pytest.raises(ValueError, match="uncertain"):
+        write(sheet, source, reviewed, preview, choices)
+    assert len(sheet.batches) == 1
 
 
 def test_current_control_relations_can_be_bound_into_a_new_preview():
@@ -419,6 +464,41 @@ def test_retry_rejects_changed_amount_on_split_row_without_effect(tmp_path):
     with pytest.raises(ValueError, match="uncertain"):
         write(sheet, source, reviewed, preview, choices, registry)
 
+    assert len(sheet.batches) == 1
+
+
+def test_retry_rejects_corrected_numeric_amount_replaced_with_text(tmp_path):
+    from financial_statement_sheets_sync import record_historical_link
+
+    source = pair()
+    reviewed = result(source)
+    destination = snapshot(row(amount="-99"))
+    path = tmp_path / "links.json"
+    record_historical_link(
+        path,
+        destination,
+        charge_key="observation:bank",
+        row_number=3,
+        allocation="-100",
+    )
+    registry = json.loads(path.read_text())
+    choices = {"observation:bank": {"accept_correction": True}}
+    preview = build_import_preview(
+        source,
+        reviewed,
+        destination,
+        rules_document=RULES,
+        registry=registry,
+        choices=choices,
+    )
+    sheet = FakeSheet(destination)
+    assert (
+        write(sheet, source, reviewed, preview, choices, registry)["status"]
+        == "applied"
+    )
+    sheet.destination["rows"][0]["cells"]["D"]["value_type"] = "stringValue"
+    with pytest.raises(ValueError, match="uncertain"):
+        write(sheet, source, reviewed, preview, choices, registry)
     assert len(sheet.batches) == 1
 
 

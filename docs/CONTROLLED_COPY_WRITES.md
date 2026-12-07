@@ -59,6 +59,9 @@ approving a create. A protected or otherwise incompatible range needs a new
 write map and a fresh preview before proceeding. A correction stays pending if
 its row already has a live control allocation; investigate all linked charges
 before changing a shared manual amount.
+An empty transaction row that already has any control relation is not a free
+target. The writer rejects that inconsistency before a new write and rejects
+another key on an approved created row during recovery.
 
 Keep the controlled copy exclusive to this run while applying a preview: close
 other editors and do not run another importer for the same copy. The Sheets API
@@ -80,7 +83,8 @@ Read the remote control key before retrying. `apply_import_preview` returns
 `already_applied` only when the review inputs still match and all selected
 relations and their affected input cells match the approved effect. A retry
 does not require the sheet's pre-write snapshot or free-row inventory. A
-partial, conflicting, or changed state raises an error. Stop, investigate,
+numeric date or amount replaced by equal-looking text is a changed effect.
+A partial, conflicting, or changed state raises an error. Stop, investigate,
 and build a new preview; never blindly repeat the batch. Sheets applies
 requests in one batch together, but a
 collaborator can change the observed state after the batch.

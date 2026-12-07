@@ -114,6 +114,10 @@ def build_import_preview(
         or any(type(number) is not int or number < 3 for number in free_rows)
     ):
         raise ValueError("invalid free row inventory")
+    if free_rows is not None and any(
+        relation["row"] in free_rows for relation in (control_relations or [])
+    ):
+        raise ValueError("free row conflicts with a control relation")
     history = build_historical_preview(package, result, snapshot, registry=registry)
     choices = choices or {}
     links = {item["link_id"]: item for item in result["links"]}

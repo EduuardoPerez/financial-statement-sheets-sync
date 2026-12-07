@@ -62,6 +62,8 @@ def _expected_create(item: dict[str, Any]) -> dict[str, str]:
 def _same_row(actual: dict[str, Any], expected: dict[str, str]) -> bool:
     for column, value in expected.items():
         found = actual["cells"][column]
+        if column in {"A", "D"} and found.get("value_type") != "numberValue":
+            return False
         if column == "D":
             if "formula" in found or _decimal(found["effective"]) != _decimal(value):
                 return False
@@ -133,6 +135,11 @@ def apply_import_preview(
         key = item["import_key"]
         found = _relations_for(relations, key)
         if item["action"] == "create":
+            if any(
+                relation["row"] == item["target_row"] and relation["import_key"] != key
+                for relation in relations
+            ):
+                raise ValueError("approved row has another import key")
             if found:
                 if (
                     len(found) != 1
@@ -195,10 +202,15 @@ def apply_import_preview(
                         if actual is None:
                             raise ValueError("uncertain prior write: row missing")
                         amount = actual["cells"]["D"]
-                        if "formula" in amount or _decimal(
-                            amount["effective"]
-                        ) != _decimal(effect["proposed"]):
-                            already_applied = False
+                        if found and (
+                            amount.get("value_type") != "numberValue"
+                            or "formula" in amount
+                            or _decimal(amount["effective"])
+                            != _decimal(effect["proposed"])
+                        ):
+                            raise ValueError(
+                                "uncertain prior write: corrected amount differs"
+                            )
     if already_applied:
         return {"status": "already_applied", "rows": approved_rows}
 
@@ -305,8 +317,10 @@ def apply_import_preview(
         ):
             raise ValueError("uncertain write result: created row differs")
     for effect in preview["row_effects"]:
-        if effect["row"] in correction_rows and _decimal(
-            after_rows[effect["row"]]["cells"]["D"]["effective"]
-        ) != _decimal(effect["proposed"]):
-            raise ValueError("uncertain write result: correction differs")
+        if effect["row"] in correction_rows:
+            amount = after_rows[effect["row"]]["cells"]["D"]
+            if amount.get("value_type") != "numberValue" or _decimal(
+                amount["effective"]
+            ) != _decimal(effect["proposed"]):
+                raise ValueError("uncertain write result: correction differs")
     return {"status": "applied", "rows": approved_rows}

@@ -58,6 +58,10 @@ def _input_cell(cell: dict[str, Any], column: str) -> dict[str, str]:
     formula = cell.get("userEnteredValue", {}).get("formulaValue")
     if formula is not None:
         result["formula"] = formula
+    if column in {"A", "D"}:
+        entered = cell.get("userEnteredValue", {})
+        if entered:
+            result["value_type"] = next(iter(entered))
     return result
 
 
