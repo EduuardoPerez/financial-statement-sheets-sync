@@ -18,6 +18,25 @@ from .package import ReconciliationPackage
 VERSION = "1.0"
 
 
+def _review_inputs_digest(
+    package: ReconciliationPackage,
+    result: dict[str, Any],
+    rules_document: dict[str, Any],
+    registry: dict[str, Any] | None,
+    choices: dict[str, dict[str, Any]] | None,
+) -> str:
+    return _digest(
+        {
+            "manifest": package.manifest,
+            "observations": package.observations,
+            "result": result,
+            "rules_document": rules_document,
+            "registry": registry or {"schema_version": VERSION, "links": []},
+            "choices": choices or {},
+        }
+    )
+
+
 def _wallet_components(
     operations: dict[str, OperationCandidate], link: dict[str, Any] | None
 ) -> list[dict[str, Any]]:
@@ -273,6 +292,9 @@ def build_import_preview(
     preview = {
         "schema_version": VERSION,
         "sheet_id": snapshot["sheet_id"],
+        "review_inputs_digest": _review_inputs_digest(
+            package, result, rules_document, registry, choices
+        ),
         "inputs_digest": _digest(
             {
                 "manifest": package.manifest,

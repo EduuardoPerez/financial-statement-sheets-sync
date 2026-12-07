@@ -8,7 +8,7 @@ import pytest
 from test_historical import result, row, snapshot
 from test_result import RULES, pair
 
-from financial_statement_sheets_sync import build_import_preview
+from financial_statement_sheets_sync import ReconciliationPackage, build_import_preview
 from financial_statement_sheets_sync.writer import apply_import_preview
 
 
@@ -133,6 +133,47 @@ def test_create_writes_only_inputs_and_control_in_one_batch():
     altered["proposals"][0]["description"] = "Altered"
     with pytest.raises(ValueError, match="preview"):
         write(sheet, source, reviewed, altered, choices)
+
+
+@pytest.mark.parametrize(
+    "changed_input", ["category", "package", "result", "rules", "registry"]
+)
+def test_retry_rejects_changed_review_input(changed_input):
+    source, reviewed, destination, choices, preview = create_case()
+    sheet = FakeSheet(destination)
+    assert write(sheet, source, reviewed, preview, choices)["status"] == "applied"
+
+    source = deepcopy(source)
+    reviewed = deepcopy(reviewed)
+    choices = deepcopy(choices)
+    rules = deepcopy(RULES)
+    registry = None
+    if changed_input == "category":
+        choices["observation:bank"]["category"] = "Transport"
+    elif changed_input == "package":
+        manifest = deepcopy(source.manifest)
+        manifest["complete"] = False
+        source = ReconciliationPackage(manifest, source.observations)
+    elif changed_input == "result":
+        reviewed["links"][0]["review_context"]["budget_date"] = "2026-01-13"
+    elif changed_input == "rules":
+        rules["date_policy"]["unknown_timestamp_timezone"] = "review"
+    else:
+        registry = {"schema_version": "1.0", "links": [{"changed": True}]}
+
+    with pytest.raises(ValueError, match="review inputs"):
+        apply_import_preview(
+            sheet,
+            preview,
+            source,
+            reviewed,
+            rules_document=rules,
+            registry=registry,
+            choices=choices,
+            approved_digest=preview["preview_digest"],
+            approved_keys=["charge:observation:bank"],
+        )
+    assert len(sheet.batches) == 1
 
 
 def test_pending_and_modified_preview_never_write():

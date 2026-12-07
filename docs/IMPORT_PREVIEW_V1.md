@@ -12,8 +12,13 @@ caller must supply the current `_Import Control` relations when building a
 preview for a copy that already has imports. Supply the gateway's current
 `free_rows` when preparing a writable `create`: each create proposal then binds
 one physical `target_row`, and the free-row inventory enters the digest. A
-create without a bound target cannot be written. The artifact includes an
-`inputs_digest` and `preview_digest`; neither is an approval receipt.
+create without a bound target cannot be written. The artifact includes a
+`review_inputs_digest` covering the package, reconciliation result, rules,
+allocation registry, and review choices. The separate `inputs_digest` also
+covers the destination snapshot, control relations, and free-row inventory.
+`preview_digest` covers the entire artifact. None of these digests is an
+approval receipt. Because the artifact has a new field, a newly built preview
+needs its own approved `preview_digest` and exact import-key list.
 
 Each proposal has a logical `import_key` derived from its charge identity,
 `action` (`create`, `link`, `correction`, or `pending`), reason, conflicts, source
@@ -40,9 +45,10 @@ effective amount once per physical row, even when several charges share it.
 Pending proposals have no effect. These are projected budget changes, not
 sheet write instructions.
 
-Before any later write, a writer must re-read the sheet and invoke
+Before a first write, the writer re-reads the sheet and invokes
 `verify_import_preview` against the same source, result, rules, registry and
-choices. The controlled-copy tests for import-key placement, protection,
-validation inheritance, formula preservation, stale-write rejection and retry
-idempotence belong to #19. Real-sheet writes still require a current reviewed
-preview and explicit approval.
+choices. On retry, it checks `review_inputs_digest` before returning
+`already_applied`, then confirms the approved control relations and affected
+cells still match. A retry does not require the sheet to return to its
+pre-write state. Real-sheet writes still require a current reviewed preview
+and explicit approval.

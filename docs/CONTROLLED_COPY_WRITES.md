@@ -40,7 +40,10 @@ stop and rebuild the preview after investigating the discrepancy.
    approve every charge involved in that row.
 3. Record approval separately as the literal `preview_digest` and the exact
    `import_key` list. Pass these to `apply_import_preview` along with the same
-   inputs. An approval for one preview cannot be reused for a rebuilt preview.
+   inputs. The preview's `review_inputs_digest` binds the package,
+   reconciliation result, rules, registry, and choices separately from the
+   sheet state. An approval for one preview cannot be reused for a rebuilt
+   preview, including one built after this digest was added.
 4. The writer reads the destination again, verifies the preview, checks control
    relations and free rows, and sends one `spreadsheets.batchUpdate` for the
    selected group. It reads back the input cells and control records before
@@ -74,10 +77,12 @@ categories intact. A wallet funding signal must not add another expense.
 
 If an API call times out or readback differs, treat the result as uncertain.
 Read the remote control key before retrying. `apply_import_preview` returns
-`already_applied` only when all selected relations and their affected input
-cells match the approved effect. A partial, conflicting, or changed state
-raises an error. Stop, investigate, and build a new preview; never blindly
-repeat the batch. Sheets applies requests in one batch together, but a
+`already_applied` only when the review inputs still match and all selected
+relations and their affected input cells match the approved effect. A retry
+does not require the sheet's pre-write snapshot or free-row inventory. A
+partial, conflicting, or changed state raises an error. Stop, investigate,
+and build a new preview; never blindly repeat the batch. Sheets applies
+requests in one batch together, but a
 collaborator can change the observed state after the batch.
 
 The production workbook is outside this workflow. The controlled-copy tests

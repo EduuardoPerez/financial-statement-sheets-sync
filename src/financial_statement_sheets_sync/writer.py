@@ -5,7 +5,7 @@ from datetime import date
 from typing import Any, Protocol
 
 from .historical import _decimal, _digest
-from .import_preview import verify_import_preview
+from .import_preview import _review_inputs_digest, verify_import_preview
 from .package import ReconciliationPackage
 
 
@@ -117,6 +117,10 @@ def apply_import_preview(
         for item in selected
     ):
         raise ValueError("create preview lacks a verified target row")
+    if preview.get("review_inputs_digest") != _review_inputs_digest(
+        package, result, rules_document, registry, choices
+    ):
+        raise ValueError("stale import preview review inputs")
 
     current, relations, free_rows = sheet.read()
     if current["sheet_id"] != preview["sheet_id"]:
