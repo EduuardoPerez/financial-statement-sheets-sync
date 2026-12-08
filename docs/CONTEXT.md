@@ -16,7 +16,7 @@ produces reproducible links and review output. Processor [#18](https://github.co
 tracks persistent human review; processor [#16–#19](https://github.com/EduuardoPerez/financial-statement-processor/issues/16)
 cover read-only sheet inspection through test-copy validation. The separate
 [orchestrator repository card](https://github.com/EduuardoPerez/financial-statement-sheets-sync/issues/5)
-waits for the synchronizer command/result boundary.
+is supported by the [current API and recovery boundary](ORCHESTRATOR_BOUNDARY_V1.md).
 
 Prior private research found 253 transaction CSV to balance links and 51 paired
 balance inflow/payment groups. Those are candidate evidence, not confirmed
