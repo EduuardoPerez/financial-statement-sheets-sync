@@ -118,8 +118,17 @@ def build_import_preview(
         relation["row"] in free_rows for relation in (control_relations or [])
     ):
         raise ValueError("free row conflicts with a control relation")
-    history = build_historical_preview(package, result, snapshot, registry=registry)
     choices = choices or {}
+    direct_dates = {
+        key: choice["direct_budget_date"]
+        for key, choice in choices.items()
+        if isinstance(choice, dict)
+        and isinstance(choice.get("direct_budget_date"), str)
+    }
+    history = build_historical_preview(
+        package, result, snapshot, registry=registry, direct_budget_dates=direct_dates
+    )
+    controlled_keys = {relation["import_key"] for relation in (control_relations or [])}
     links = {item["link_id"]: item for item in result["links"]}
     operations = {item.candidate_id: item for item in group_operations(package)}
     rows = {item["row"]: item for item in snapshot["rows"]}
@@ -176,6 +185,9 @@ def build_import_preview(
                 conflicts.append("manual_amount_differs")
                 action = "pending"
         if action == "create":
+            if key in direct_dates and f"charge:{key}" in controlled_keys:
+                conflicts.append("existing_control_allocation")
+                action = "pending"
             if not all(
                 isinstance(choice.get(field), str) and choice[field].strip()
                 for field in ("category", "instrument", "cutoff")

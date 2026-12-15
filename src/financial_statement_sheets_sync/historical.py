@@ -123,12 +123,56 @@ def _overlap(left: str, right: str) -> bool:
     return bool(words(left) & words(right))
 
 
+def _verified_direct_date(
+    charge: dict[str, Any],
+    reviewed_date: str,
+    files: dict[str, dict[str, Any]],
+) -> str | None:
+    source = charge["source"]
+    parsed = charge["parsed"]
+    if (
+        source["system"] not in CARD_SYSTEMS
+        or source.get("record_type") != "statement_transaction"
+        or _decimal(parsed["amount"]) <= 0
+        or {"Cuota", "installment_number"} & charge["references"].keys()
+    ):
+        return None
+    try:
+        if date.fromisoformat(reviewed_date).isoformat() != reviewed_date:
+            return None
+    except ValueError:
+        return None
+    if not any(
+        stamp["role"] in {"posted", "purchase", "transaction"}
+        and stamp["value"] == reviewed_date
+        for stamp in parsed["dates"]
+    ):
+        return None
+    entry = files.get(source["file_id"], {})
+    if entry.get("system") != source["system"] or entry.get("status") != "complete":
+        return None
+    closes = {
+        stamp["value"]
+        for stamp in parsed["dates"]
+        if stamp["role"] == "statement_close"
+    }
+    if any(
+        interval["kind"] == "statement_cycle"
+        and interval["end"] in closes
+        and interval["start"] <= reviewed_date <= interval["end"]
+        for interval in entry.get("observed_coverage", [])
+    ):
+        return reviewed_date
+    return None
+
+
 def build_historical_preview(
     package: ReconciliationPackage,
     result: dict[str, Any],
     snapshot: dict[str, Any],
     *,
     registry: dict[str, Any] | None = None,
+    direct_budget_dates: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Propose historical actions; never change rows or accept candidate links."""
     if (
@@ -166,6 +210,15 @@ def build_historical_preview(
         for case in result["cases"]["bank"]
         if case["subject_id"] in {r["observation_id"] for r in package.observations}
     }
+    direct_budget_dates = direct_budget_dates or {}
+    linked_ids = {
+        observation_id
+        for link in result["links"]
+        for observation_id in link["bank_observation_ids"]
+    }
+    files = {
+        item["file_id"]: item for item in package.manifest.get("expected_files", [])
+    }
     confirmed: dict[str, list[dict[str, Any]]] = {}
     for link in result["links"]:
         if link["status"] not in {"confirmed_auto", "confirmed_reviewed"}:
@@ -175,7 +228,7 @@ def build_historical_preview(
     selected_charge_keys = {
         _charge_key(row)
         for row in package.observations
-        if row["observation_id"] in bank_ids
+        if row["observation_id"] in bank_ids or _charge_key(row) in direct_budget_dates
     }
     charges = [
         row
@@ -230,6 +283,15 @@ def build_historical_preview(
         destination_amount = _destination_amount(charge)
         currency = charge["parsed"]["currency"]
         budget_date = link["review_context"].get("budget_date") if link else None
+        direct_date = None
+        if (
+            key in direct_budget_dates
+            and len(grouped_charges) == 1
+            and charge["observation_id"] not in linked_ids
+            and package.manifest.get("complete") is True
+        ):
+            direct_date = _verified_direct_date(charge, direct_budget_dates[key], files)
+            budget_date = direct_date
         indistinguishable_keys = {
             matching_key
             for signature in group_signatures[key]
@@ -307,10 +369,15 @@ def build_historical_preview(
                 action, reason = "correction", "manual_values_differ"
             else:
                 action, reason = "link", "accepted_historical_link"
-        elif link is None or not budget_date:
+        elif not budget_date:
             action, reason = "pending", "unconfirmed_or_missing_budget_date"
         elif candidate_rows:
             action, reason = "pending", "historical_candidates_need_review"
+        elif direct_date:
+            action, reason = (
+                "create",
+                "reviewed_direct_charge_without_historical_candidate",
+            )
         else:
             action, reason = "create", "confirmed_charge_without_historical_candidate"
         proposals.append(
