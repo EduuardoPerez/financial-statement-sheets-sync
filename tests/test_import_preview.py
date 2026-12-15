@@ -3,10 +3,75 @@
 from copy import deepcopy
 
 import pytest
+from test_bank_candidates import row as source_row
 from test_historical import result, row, snapshot
-from test_result import RULES, pair
+from test_result import RULES, covered, pair
 
 from financial_statement_sheets_sync import build_import_preview, verify_import_preview
+
+
+@pytest.mark.parametrize(
+    "blocker",
+    [
+        None,
+        "missing_choice",
+        "different_source_date",
+        "existing_row",
+        "existing_control",
+        "wallet_candidate",
+        "incomplete_coverage",
+        "missing_cycle",
+        "installment",
+    ],
+)
+def test_direct_charge_requires_reviewed_date_and_verified_cycle(blocker):
+    charge = source_row("direct", "bbva_visa", "100", "2026-01-12", "Shop Alpha")
+    charge["source"]["record_type"] = "statement_transaction"
+    charge["parsed"]["dates"].append({"role": "statement_close", "value": "2026-01-30"})
+    if blocker == "installment":
+        charge["references"]["Cuota"] = "02/03"
+    observations = [charge]
+    if blocker == "wallet_candidate":
+        observations.append(
+            source_row(
+                "mp", "mercado_pago_transactions", "-100", "2026-01-12", "Shop Alpha"
+            )
+        )
+    source = covered(*observations)
+    source.manifest["complete"] = blocker != "incomplete_coverage"
+    if blocker != "missing_cycle":
+        source.manifest["expected_files"][0]["observed_coverage"].append(
+            {"kind": "statement_cycle", "start": "2026-01-01", "end": "2026-01-30"}
+        )
+    choice = {"category": "Food", "instrument": "Card", "cutoff": "January"}
+    if blocker != "missing_choice":
+        choice["direct_budget_date"] = (
+            "2026-01-13" if blocker == "different_source_date" else "2026-01-12"
+        )
+    relations = (
+        [{"import_key": "charge:observation:direct", "row": 3, "allocation": "-100"}]
+        if blocker == "existing_control"
+        else []
+    )
+    preview = build_import_preview(
+        source,
+        result(source),
+        snapshot(row()) if blocker == "existing_row" else snapshot(),
+        rules_document=RULES,
+        choices={"observation:direct": choice},
+        control_relations=relations,
+        free_rows=[4],
+    )
+    creates = [item for item in preview["proposals"] if item["action"] == "create"]
+    if blocker:
+        assert creates == []
+        assert preview["effects"] == []
+    else:
+        assert len(creates) == 1
+        assert creates[0]["budget_date"] == "2026-01-12"
+        assert creates[0]["target_row"] == 4
+        assert creates[0]["link_id"] is None
+        assert preview["effects"][0]["amount"] == "-100"
 
 
 def test_create_requires_manual_fields_and_exposes_source_and_wallet_evidence():

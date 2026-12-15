@@ -29,6 +29,12 @@ installment, references, wallet components, historical candidates and accepted
 rows. Existing rows include each input cell's effective value and entered
 formula; date and amount cells also retain the entered value type when read
 from Sheets. A create needs explicit category, instrument and cutoff choices.
+A reviewed direct card charge can also supply `direct_budget_date` in its
+charge choice. The ISO date must match a source transaction date within the
+verified statement cycle. This path requires a single positive statement
+charge with no installment or reconciliation link. Existing destination
+candidates and control relations still block creation. The date is bound by
+the choices digest and the resulting preview still requires exact approval.
 The choices are ephemeral preview inputs and are included in the digest.
 
 Incomplete source coverage, an unresolved historical match, missing manual
