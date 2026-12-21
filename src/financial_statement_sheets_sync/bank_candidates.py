@@ -7,7 +7,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from .operations import OperationCandidate, group_operations
-from .package import ReconciliationPackage
+from .package import CARD_SYSTEMS, ReconciliationPackage
 
 
 @dataclass(frozen=True)
@@ -116,6 +116,10 @@ def _proposal(
         None,
     )
     mp = transaction or mp_rows[0]
+    if operation.kind == "funding_signal" and bank["source"]["system"] in CARD_SYSTEMS:
+        # Compare the card charge with the payment, retaining both wallet legs.
+        payment = next(m for m in operation.movements if m.role == "payment")
+        mp = records[payment.observation_ids[0]]
     if bank["parsed"]["currency"] != mp["parsed"]["currency"]:
         return None
 

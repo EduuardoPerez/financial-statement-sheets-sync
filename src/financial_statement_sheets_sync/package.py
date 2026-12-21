@@ -8,6 +8,8 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Literal, overload
 
+CARD_SYSTEMS = {"bbva_mastercard", "bbva_visa", "macro_visa"}
+
 
 @dataclass(frozen=True)
 class ReconciliationPackage:

@@ -11,11 +11,10 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
-from .package import ReconciliationPackage
+from .package import CARD_SYSTEMS, ReconciliationPackage
 
 INPUT_COLUMNS = ("A", "B", "C", "D", "E", "G", "H")
 VERSION = "1.0"
-CARD_SYSTEMS = {"bbva_mastercard", "bbva_visa", "macro_visa"}
 
 
 def _canonical(value: Any) -> bytes:
@@ -118,7 +117,11 @@ def _resolve_registry_row(
 
 def _overlap(left: str, right: str) -> bool:
     def words(value: str) -> set[str]:
-        return {word for word in value.casefold().split() if len(word) > 3}
+        return {
+            word.rstrip(":")
+            for word in value.casefold().split()
+            if len(word.rstrip(":")) > 3
+        }
 
     return bool(words(left) & words(right))
 
@@ -127,10 +130,20 @@ def _verified_direct_date(
     charge: dict[str, Any],
     reviewed_date: str,
     files: dict[str, dict[str, Any]],
+    *,
+    rebate: bool = False,
 ) -> str | None:
     source = charge["source"]
     parsed = charge["parsed"]
-    if (
+    if rebate:
+        if (
+            source["system"] != "bbva_account"
+            or source.get("record_type") != "export_transaction"
+            or _decimal(parsed["amount"]) <= 0
+            or not parsed["description"].upper().startswith("REINTEGRO PROMO BBVA.")
+        ):
+            return None
+    elif (
         source["system"] not in CARD_SYSTEMS
         or source.get("record_type") != "statement_transaction"
         or _decimal(parsed["amount"]) <= 0
@@ -151,6 +164,8 @@ def _verified_direct_date(
     entry = files.get(source["file_id"], {})
     if entry.get("system") != source["system"] or entry.get("status") != "complete":
         return None
+    if rebate:
+        return reviewed_date
     closes = {
         stamp["value"]
         for stamp in parsed["dates"]
@@ -173,6 +188,7 @@ def build_historical_preview(
     *,
     registry: dict[str, Any] | None = None,
     direct_budget_dates: dict[str, str] | None = None,
+    rebate_keys: set[str] | None = None,
 ) -> dict[str, Any]:
     """Propose historical actions; never change rows or accept candidate links."""
     if (
@@ -290,7 +306,12 @@ def build_historical_preview(
             and charge["observation_id"] not in linked_ids
             and package.manifest.get("complete") is True
         ):
-            direct_date = _verified_direct_date(charge, direct_budget_dates[key], files)
+            direct_date = _verified_direct_date(
+                charge,
+                direct_budget_dates[key],
+                files,
+                rebate=key in (rebate_keys or set()),
+            )
             budget_date = direct_date
         indistinguishable_keys = {
             matching_key

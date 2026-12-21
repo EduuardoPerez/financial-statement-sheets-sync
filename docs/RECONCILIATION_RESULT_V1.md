@@ -20,6 +20,12 @@ confirmed source key; otherwise it uses its observation ID. Source movement,
 link, purchase, installment charge, and future import row are separate
 identities. The result does not assign purchase or import row IDs.
 
+When a card is compared with a wallet funding signal (an equal and opposite
+inflow and payment under one operation), candidate discovery uses the payment
+for date, sign and amount comparisons. Both observations remain in the
+evidence. Their identifier order cannot determine the sign of the match.
+This comparison does not automatically confirm a purchase or authorize an import.
+
 For example, this synthetic review excerpt shows the interface consumed by
 processor review:
 
@@ -64,6 +70,12 @@ same observations returns to `pending_re_review`. Review actions and undo are
 persisted by the processor, not by the result writer.
 If a prior reviewed link disappears, any new link sharing its observations
 also remains `pending_re_review` until its new relationship is reviewed.
+
+A statement transaction may carry the original purchase date from an earlier
+cycle. For a file with statement-cycle coverage, its single verified cycle
+must end on the observation's unique statement close. A transaction dated
+after that close remains uncovered. The original date still drives matching
+and installment date policy. Tabular exports use their transaction dates.
 
 Automatic confirmation requires verified coverage for every participating
 observation, one alternative on each side, no conflicts, compatible opposite

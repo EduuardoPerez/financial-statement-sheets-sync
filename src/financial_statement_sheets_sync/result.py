@@ -45,6 +45,23 @@ def _covered(row: dict[str, Any], manifest: dict[str, Any]) -> bool:
             continue
         if entry["status"] != "complete" or entry["rows_discarded"]:
             return False
+        if row["source"].get("record_type") == "statement_transaction":
+            closes = {
+                stamp["value"]
+                for stamp in row["parsed"]["dates"]
+                if stamp["role"] == "statement_close"
+            }
+            cycles = [
+                interval
+                for interval in entry["observed_coverage"]
+                if interval["kind"] == "statement_cycle"
+            ]
+            if cycles:
+                return (
+                    len(cycles) == 1
+                    and closes == {cycles[0]["end"]}
+                    and day.isoformat() <= cycles[0]["end"]
+                )
         return any(
             interval["start"] <= day.isoformat() <= interval["end"]
             for interval in entry["observed_coverage"]
