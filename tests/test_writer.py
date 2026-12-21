@@ -5,8 +5,9 @@ from copy import deepcopy
 from datetime import date, timedelta
 
 import pytest
+from test_bank_candidates import row as source_row
 from test_historical import result, row, snapshot
-from test_result import RULES, pair
+from test_result import RULES, covered, pair
 
 from financial_statement_sheets_sync import ReconciliationPackage, build_import_preview
 from financial_statement_sheets_sync.writer import apply_import_preview
@@ -67,6 +68,113 @@ class FakeSheet:
 
     def sheet_ids(self):
         return 1, 2
+
+
+@pytest.mark.parametrize(
+    "blocker",
+    [
+        None,
+        "transfer",
+        "category",
+        "unverified",
+        "wrong_date",
+        "missing_credit_date",
+        "existing_purchase",
+        "existing_credit",
+        "wrong_card",
+        "one_free_row",
+    ],
+)
+def test_reviewed_rebate_requires_its_purchase_and_retries_once(blocker):
+    card = source_row("card", "bbva_visa", "100", "2026-01-12", "Shop")
+    card["source"]["record_type"] = "statement_transaction"
+    card["parsed"]["dates"].append({"role": "statement_close", "value": "2026-01-30"})
+    credit = source_row(
+        "credit",
+        "bbva_account",
+        "20",
+        "2026-01-13",
+        "Transfer" if blocker == "transfer" else "REINTEGRO PROMO BBVA. Shop",
+    )
+    credit["source"]["record_type"] = "export_transaction"
+    source = covered(card, credit)
+    if blocker != "unverified":
+        source.manifest["expected_files"][0]["observed_coverage"].append(
+            {"kind": "statement_cycle", "start": "2026-01-01", "end": "2026-01-30"}
+        )
+    choices = {
+        "observation:card": {
+            "direct_budget_date": "2026-01-12",
+            "category": "Food",
+            "instrument": "BBVA Visa",
+            "cutoff": "January",
+        },
+        "observation:credit": {
+            "direct_budget_date": "2026-01-14"
+            if blocker == "wrong_date"
+            else "2026-01-13",
+            "category": "Other" if blocker == "category" else "Food",
+            "instrument": "BBVA Account",
+            "cutoff": "",
+            "rebate_for": "observation:card",
+        },
+    }
+    sheet = FakeSheet(snapshot())
+    if blocker == "missing_credit_date":
+        del choices["observation:credit"]["direct_budget_date"]
+    if blocker == "existing_purchase":
+        sheet = FakeSheet(snapshot(row(description="Shop: note")))
+    if blocker == "existing_credit":
+        existing = row(amount="20", description="REINTEGRO PROMO BBVA. Shop")
+        existing["cells"]["A"]["effective"] = "2026-01-13"
+        sheet = FakeSheet(snapshot(existing))
+    if blocker == "wrong_card":
+        choices["observation:card"]["instrument"] = "BBVA Mastercard"
+    if blocker == "one_free_row":
+        sheet.free_rows = [487]
+    reviewed = result(source)
+
+    def preview_pair():
+        return build_import_preview(
+            source,
+            reviewed,
+            sheet.destination,
+            rules_document=RULES,
+            choices=choices,
+            free_rows=sheet.free_rows,
+            control_relations=[],
+        )
+
+    if blocker:
+        with pytest.raises(ValueError, match="rebate pair"):
+            preview_pair()
+        return
+    preview = preview_pair()
+    keys = [p["import_key"] for p in preview["proposals"]]
+
+    def write(selected):
+        return apply_import_preview(
+            sheet,
+            preview,
+            source,
+            reviewed,
+            rules_document=RULES,
+            choices=choices,
+            approved_digest=preview["preview_digest"],
+            approved_keys=selected,
+        )
+
+    for key in keys:
+        with pytest.raises(ValueError, match="together"):
+            write([key])
+    assert write(keys)["status"] == "applied"
+    assert write(keys)["status"] == "already_applied"
+    assert {item["allocation"] for item in sheet.relations} == {"20", "-100"}
+    sheet.relations.pop()
+    with pytest.raises(ValueError):
+        write(keys)
+    assert len(sheet.batches) == 1
+    assert len(sheet.destination["rows"]) == 2
 
 
 def create_case():
@@ -608,3 +716,161 @@ def test_readback_detects_manual_field_changed_after_batch(tmp_path):
         write(
             EditedDuringBatch(destination), source, reviewed, preview, registry=registry
         )
+
+
+@pytest.mark.parametrize(
+    "blocker",
+    [
+        None,
+        "formula",
+        "wrong_close",
+        "control",
+        "amount",
+        "missing_cycle",
+        "shared",
+        "invalid_month",
+        "wrong_card",
+    ],
+)
+def test_reviewed_cutoff_only_changes_g_and_checks_retry(tmp_path, blocker):
+    from financial_statement_sheets_sync import record_historical_link
+
+    card = source_row("card", "bbva_visa", "100", "2026-01-12", "Shop Alpha")
+    card["source"]["record_type"] = "statement_transaction"
+    card["parsed"]["dates"].append({"role": "statement_close", "value": "2026-01-29"})
+    source = covered(card)
+    if blocker != "missing_cycle":
+        source.manifest["expected_files"][0]["observed_coverage"] = [
+            {"kind": "statement_cycle", "start": "2026-01-01", "end": "2026-01-29"}
+        ]
+    reviewed = result(source)
+    destination = snapshot(row(amount="-99" if blocker == "amount" else "-100"))
+    cells = destination["rows"][0]["cells"]
+    cells["E"]["effective"] = "Macro Visa" if blocker == "wrong_card" else "BBVA Visa"
+    cells["G"]["effective"] = "Diciembre"
+    if blocker == "formula":
+        cells["G"]["formula"] = "=B3"
+    path = tmp_path / "registry.json"
+    key = "observation:card"
+    record_historical_link(
+        path, destination, charge_key=key, row_number=3, allocation="-100"
+    )
+    if blocker == "shared":
+        record_historical_link(
+            path, destination, charge_key="other", row_number=3, allocation="-10"
+        )
+    registry = json.loads(path.read_text())
+    choices = {
+        key: {
+            "reviewed_cutoff": "unknown" if blocker == "invalid_month" else "Enero",
+            "statement_close": "2026-01-30"
+            if blocker == "wrong_close"
+            else "2026-01-29",
+        }
+    }
+    sheet = FakeSheet(destination)
+    if blocker == "control":
+        sheet.relations = [{"row": 3, "import_key": "other", "allocation": "-100"}]
+    preview = build_import_preview(
+        source,
+        reviewed,
+        destination,
+        rules_document=RULES,
+        registry=registry,
+        choices=choices,
+        control_relations=sheet.relations,
+    )
+    if blocker:
+        assert preview["summary"] == {"pending": 1}
+        assert preview["effects"] == preview["row_effects"] == []
+        return
+    assert preview["summary"] == {"correction": 1}
+    assert {e["cutoff"]: e["amount"] for e in preview["effects"]} == {
+        "Diciembre": "100",
+        "Enero": "-100",
+    }
+    assert (
+        write(sheet, source, reviewed, preview, choices, registry)["status"]
+        == "applied"
+    )
+    assert sheet.destination["rows"][0]["cells"] == {
+        **cells,
+        "G": {"effective": "Enero"},
+    }
+    assert (
+        write(sheet, source, reviewed, preview, choices, registry)["status"]
+        == "already_applied"
+    )
+    sheet.destination["rows"][0]["cells"]["G"]["effective"] = "Diciembre"
+    with pytest.raises(ValueError, match="uncertain"):
+        write(sheet, source, reviewed, preview, choices, registry)
+    assert len(sheet.batches) == 1
+
+
+@pytest.mark.parametrize(
+    "blocker", [None, "sum", "sign", "fraction", "space", "empty", "missing"]
+)
+def test_category_allocations_create_once_and_reject_partial_retry(blocker):
+    card = source_row("card", "bbva_visa", "100", "2026-01-12", "Shop Alpha")
+    card["source"]["record_type"] = "statement_transaction"
+    card["parsed"]["dates"].append({"role": "statement_close", "value": "2026-01-30"})
+    source = covered(card)
+    source.manifest["expected_files"][0]["observed_coverage"].append(
+        {"kind": "statement_cycle", "start": "2026-01-01", "end": "2026-01-30"}
+    )
+    reviewed = result(source)
+    allocations = {"Food": "-60.25", "Other": "-39.75"}
+    if blocker == "sum":
+        allocations["Food"] = "-60.26"
+    if blocker == "sign":
+        allocations = {"Food": "-101", "Other": "1"}
+    if blocker == "fraction":
+        allocations = {"Food": "-60.255", "Other": "-39.745"}
+    if blocker == "empty":
+        allocations = {"Food": "-60", " ": "-40"}
+    choices = {
+        "observation:card": {
+            "instrument": "BBVA Visa",
+            "cutoff": "January",
+            "direct_budget_date": "2026-01-12",
+            "category_allocations": allocations,
+        }
+    }
+    sheet = FakeSheet(snapshot())
+
+    def build():
+        return build_import_preview(
+            source,
+            reviewed,
+            sheet.destination,
+            rules_document=RULES,
+            choices=choices,
+            free_rows=None
+            if blocker == "missing"
+            else [487]
+            if blocker == "space"
+            else sheet.free_rows,
+        )
+
+    if blocker:
+        with pytest.raises(ValueError, match="allocation"):
+            build()
+        return
+    preview = build()
+    assert preview["effects"][0]["amount"] == "-100"
+    assert write(sheet, source, reviewed, preview, choices)["status"] == "applied"
+    assert [
+        (r["cells"]["H"]["effective"], r["cells"]["D"]["effective"])
+        for r in sheet.destination["rows"]
+    ] == [("Food", "-60.25"), ("Other", "-39.75")]
+    assert len({r["import_key"] for r in sheet.relations}) == 1
+    assert (
+        write(sheet, source, reviewed, preview, choices)["status"] == "already_applied"
+    )
+    sheet.destination["rows"][1]["cells"]["H"]["effective"] = "Changed"
+    with pytest.raises(ValueError, match="uncertain"):
+        write(sheet, source, reviewed, preview, choices)
+    sheet.relations.pop()
+    with pytest.raises(ValueError, match="conflict|uncertain"):
+        write(sheet, source, reviewed, preview, choices)
+    assert len(sheet.batches) == 1

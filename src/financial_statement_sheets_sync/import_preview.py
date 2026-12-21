@@ -3,6 +3,7 @@
 from collections import Counter, defaultdict
 from datetime import date
 from decimal import Decimal
+from re import fullmatch
 from typing import Any
 
 from .historical import (
@@ -10,12 +11,19 @@ from .historical import (
     _digest,
     _resolve_registry_row,
     _row_fingerprint,
+    _verified_direct_date,
     build_historical_preview,
 )
 from .operations import OperationCandidate, group_operations
 from .package import ReconciliationPackage
 
 VERSION = "1.0"
+BBVA_CARDS = {"bbva_visa": "BBVA Visa", "bbva_mastercard": "BBVA Mastercard"}
+CARD_LABELS = {**BBVA_CARDS, "macro_visa": "Macro Visa"}
+STATEMENT_CUTOFFS = frozenset(
+    "Enero Febrero Marzo Abril Mayo Junio Julio Agosto "
+    "Septiembre Octubre Noviembre Diciembre".split()
+)
 
 
 def _review_inputs_digest(
@@ -95,6 +103,212 @@ def _has_budget_dimensions(row: dict[str, Any]) -> bool:
     return True
 
 
+def _verified_cutoff(
+    charge: dict[str, Any],
+    choice: dict[str, Any],
+    cells: dict[str, Any],
+    files: dict[str, dict[str, Any]],
+) -> bool:
+    source = charge["provenance"][0]
+    entry = files.get(source["file_id"], {})
+    cycles = [
+        period["end"]
+        for period in entry.get("observed_coverage", [])
+        if period["kind"] == "statement_cycle"
+    ]
+    closes = [d["value"] for d in charge["dates"] if d["role"] == "statement_close"]
+    cutoff = choice["reviewed_cutoff"]
+    return (
+        set(choice) == {"reviewed_cutoff", "statement_close"}
+        and isinstance(cutoff, str)
+        and cutoff in STATEMENT_CUTOFFS
+        and cutoff != cells["G"]["effective"]
+        and "formula" not in cells["G"]
+        and source.get("record_type") == "statement_transaction"
+        and source["system"] in CARD_LABELS
+        and cells["E"]["effective"] == CARD_LABELS[source["system"]]
+        and cells["C"]["effective"] == charge["currency"]
+        and entry.get("system") == source["system"]
+        and entry.get("status") == "complete"
+        and entry.get("rows_discarded") == 0
+        and cycles == closes == [choice["statement_close"]]
+    )
+
+
+def _distinct_prior_import(
+    current: dict[str, Any],
+    choice: dict[str, Any],
+    existing: list[dict[str, Any]],
+    controls: list[dict[str, Any]],
+    observations: dict[str, dict[str, Any]],
+    files: dict[str, dict[str, Any]],
+) -> bool:
+    prior_key = choice["distinct_prior_import"]
+    if not isinstance(prior_key, str) or not prior_key.startswith(
+        "charge:observation:"
+    ):
+        return False
+    prior = observations.get(prior_key.removeprefix("charge:observation:"))
+    if prior is None or not existing or len(current["observation_ids"]) != 1:
+        return False
+    if existing[0]["date"]["effective"] == current["budget_date"]:
+        source = prior["source"]
+        new_source = current["provenance"][0]
+        day = current["budget_date"]
+        old_ref = prior["references"].get("source_reference")
+        new_ref = current["references"].get("source_reference")
+        numbers = {r["row"] for r in existing}
+        prior_controls = [
+            r for r in controls if r["row"] in numbers or r["import_key"] == prior_key
+        ]
+        allocations = {
+            r["row"]: _decimal(r["allocation"])
+            for r in prior_controls
+            if r["import_key"] == prior_key
+        }
+        return bool(
+            old_ref
+            and new_ref
+            and old_ref != new_ref
+            and source["system"] in CARD_LABELS
+            and source["system"] == new_source["system"]
+            and source["file_id"] == new_source["file_id"]
+            and source.get("locator")
+            and new_source.get("locator")
+            and source["locator"] != new_source["locator"]
+            and _verified_direct_date(prior, day, files) == day
+            and prior["parsed"]["description"] == current["description"]
+            and prior["parsed"]["currency"] == current["currency"]
+            and len(prior_controls) == len(existing) == len(numbers)
+            and allocations.keys() == numbers
+            and sum(allocations.values())
+            == -_decimal(prior["parsed"]["amount"])
+            != _decimal(current["destination_amount"])
+            and all(
+                r["date"]["effective"] == day
+                and r["description"]["effective"] == current["description"]
+                and r["currency"]["effective"] == current["currency"]
+                and r["instrument"]["effective"]
+                == choice.get("instrument")
+                == CARD_LABELS[source["system"]]
+                and r["cutoff"]["effective"] == choice.get("cutoff")
+                and "formula" not in r["amount"]
+                and _decimal(r["amount"]["effective"]) == allocations[r["row"]] < 0
+                for r in existing
+            )
+        )
+    if len(existing) != 1:
+        return False
+    row = existing[0]
+    related = [
+        r for r in controls if r["row"] == row["row"] or r["import_key"] == prior_key
+    ]
+    if (
+        len(related) != 1
+        or related[0]["row"] != row["row"]
+        or related[0]["import_key"] != prior_key
+    ):
+        return False
+    system = prior["source"]["system"]
+    old_ref = prior["references"].get("source_reference")
+    new_ref = current["references"].get("source_reference")
+    old_day = row["date"]["effective"]
+    closes = [
+        d["value"] for d in prior["parsed"]["dates"] if d["role"] == "statement_close"
+    ]
+    return bool(
+        old_ref
+        and new_ref
+        and old_ref != new_ref
+        and system in CARD_LABELS
+        and current["provenance"][0]["system"] == system
+        and row["instrument"]["effective"]
+        == choice.get("instrument")
+        == CARD_LABELS[system]
+        and row["currency"]["effective"]
+        == prior["parsed"]["currency"]
+        == current["currency"]
+        and row["description"]["effective"] == prior["parsed"]["description"]
+        and row["cutoff"]["effective"] != choice.get("cutoff")
+        and _decimal(row["amount"]["effective"])
+        == _decimal(related[0]["allocation"])
+        == -_decimal(prior["parsed"]["amount"])
+        == _decimal(current["destination_amount"])
+        and isinstance(old_day, str)
+        and _verified_direct_date(prior, old_day, files) == old_day
+        and len(closes) == 1
+        and closes[0] < current["budget_date"]
+    )
+
+
+def _reviewed_reversals(
+    history: list[dict[str, Any]],
+    choices: dict[str, dict[str, Any]],
+    allocated_keys: set[str],
+    linked: set[str],
+) -> dict[str, list[str]]:
+    """Keep one charge from two identical debits and one matching reversal."""
+    by_key = {p["charge_key"]: p for p in history}
+    groups: dict[str, list[str]] = {}
+    for key, choice in choices.items():
+        if not isinstance(choice, dict) or "reviewed_reversal" not in choice:
+            continue
+        others = choice["reviewed_reversal"]
+        if (
+            not isinstance(others, list)
+            or len(others) != 2
+            or not all(
+                isinstance(k, str) and k in by_key and k not in choices for k in others
+            )
+            or key not in by_key
+        ):
+            continue
+        charge, duplicate, credit = (by_key[k] for k in [key, *others])
+        group = [charge, duplicate, credit]
+        source = charge["provenance"][0]
+        ref = str(charge["references"].get("source_reference") or "").removesuffix("*")
+        if (
+            not ref
+            or source["system"] not in CARD_LABELS
+            or choice.get("instrument") != CARD_LABELS[source["system"]]
+            or not charge["budget_date"]
+            or charge["budget_date"] != choice.get("direct_budget_date")
+            or _decimal(charge["amount"]) != -_decimal(credit["amount"])
+            or charge["reason"] != "indistinguishable_charges"
+            or credit["reason"] != "unconfirmed_or_missing_budget_date"
+            or set(charge["indistinguishable_observation_ids"])
+            != {charge["observation_id"], duplicate["observation_id"]}
+        ):
+            continue
+        if any(
+            len(p["observation_ids"]) != 1
+            or p["observation_id"] in linked
+            or p["charge_key"] in groups
+            or f"charge:{p['charge_key']}" in allocated_keys
+            or p["accepted_rows"]
+            or p["candidates"]
+            or p["provenance"][0]["file_id"] != source["file_id"]
+            or p["provenance"][0].get("record_type") != "statement_transaction"
+            or p["dates"] != charge["dates"]
+            or p["currency"] != charge["currency"]
+            or p["description"] != charge["description"]
+            for p in group
+        ):
+            continue
+        locators = {p["provenance"][0].get("locator") for p in group}
+        matching = {
+            p["charge_key"]
+            for p in history
+            if p["provenance"][0]["file_id"] == source["file_id"]
+            and str(p["references"].get("source_reference") or "").removesuffix("*")
+            == ref
+        }
+        if len(locators) == 3 and all(locators) and matching == {key, *others}:
+            for member in matching:
+                groups[member] = [key, *others]
+    return groups
+
+
 def build_import_preview(
     package: ReconciliationPackage,
     result: dict[str, Any],
@@ -125,10 +339,27 @@ def build_import_preview(
         if isinstance(choice, dict)
         and isinstance(choice.get("direct_budget_date"), str)
     }
+    rebates = {
+        key: choice["rebate_for"]
+        for key, choice in choices.items()
+        if isinstance(choice, dict) and "rebate_for" in choice
+    }
     history = build_historical_preview(
-        package, result, snapshot, registry=registry, direct_budget_dates=direct_dates
+        package,
+        result,
+        snapshot,
+        registry=registry,
+        direct_budget_dates=direct_dates,
+        rebate_keys=set(rebates),
     )
     controlled_keys = {relation["import_key"] for relation in (control_relations or [])}
+    reversals = _reviewed_reversals(
+        history["proposals"],
+        choices,
+        controlled_keys
+        | {f"charge:{r['charge_key']}" for r in (registry or {}).get("links", [])},
+        {oid for link in result["links"] for oid in link["bank_observation_ids"]},
+    )
     links = {item["link_id"]: item for item in result["links"]}
     operations = {item.candidate_id: item for item in group_operations(package)}
     rows = {item["row"]: item for item in snapshot["rows"]}
@@ -145,6 +376,10 @@ def build_import_preview(
             row_allocations[resolved["row"]] += _decimal(allocation["allocation"])
             row_charge_keys[resolved["row"]].add(allocation["charge_key"])
     proposals = []
+    observations = {entry["observation_id"]: entry for entry in package.observations}
+    files = {
+        entry["file_id"]: entry for entry in package.manifest.get("expected_files", [])
+    }
     effects: dict[tuple[str, str, str], Decimal] = defaultdict(Decimal)
     for historical in history["proposals"]:
         key = historical["charge_key"]
@@ -155,8 +390,33 @@ def build_import_preview(
         existing = _existing_rows(historical, rows)
         conflicts = []
         action = historical["action"]
+        reason = historical["reason"]
+        if key in reversals:
+            if key == reversals[key][0]:
+                action, reason = "create", "reviewed_net_charge"
+            else:
+                action, reason = "excluded", "offsetting_reversal"
+        elif "reviewed_reversal" in choice:
+            action, reason = "pending", "unverified_reversal"
+        if (
+            reason == "historical_candidates_need_review"
+            and key in direct_dates
+            and key not in rebates
+            and historical["link_id"] is None
+            and historical["budget_date"] == direct_dates[key]
+            and "distinct_prior_import" in choice
+            and _distinct_prior_import(
+                historical,
+                choice,
+                existing,
+                control_relations or [],
+                observations,
+                files,
+            )
+        ):
+            action, reason = "create", "reviewed_distinct_statement_charge"
         if action == "pending":
-            conflicts.append(historical["reason"])
+            conflicts.append(reason)
         if not package.manifest.get("complete", False):
             conflicts.append("incomplete_source_coverage")
             action = "pending"
@@ -188,9 +448,14 @@ def build_import_preview(
             if key in direct_dates and f"charge:{key}" in controlled_keys:
                 conflicts.append("existing_control_allocation")
                 action = "pending"
+            required: tuple[str, ...] = ("category", "instrument", "cutoff")
+            if "category_allocations" in choice:
+                required = ("instrument", "cutoff")
+            if key in rebates:
+                required = ("category", "instrument")
             if not all(
                 isinstance(choice.get(field), str) and choice[field].strip()
-                for field in ("category", "instrument", "cutoff")
+                for field in required
             ):
                 conflicts.append("manual_fields_required")
                 action = "pending"
@@ -216,18 +481,55 @@ def build_import_preview(
         ):
             conflicts.append("fractional_cent_allocation")
             action = "pending"
-        if action == "create":
-            budget_date = historical["budget_date"]
-            if not isinstance(budget_date, str):
-                raise ValueError("create requires budget date")
-            month = date.fromisoformat(budget_date).strftime("%Y-%m")
-            effects[(historical["currency"], month, choice["cutoff"])] += amount
+        if "exclude_from_budget" in choice:
+            exclusion = choice["exclude_from_budget"]
+            if (
+                exclusion not in ("card_payment", "own_transfer")
+                or len(choice) != 1
+                or historical["accepted_rows"]
+                or f"charge:{key}" in controlled_keys
+                or reason
+                in {
+                    "stale_or_ambiguous_historical_link",
+                    "conflicting_charge_observations",
+                    "indistinguishable_charges",
+                }
+            ):
+                raise ValueError("invalid or conflicting budget exclusion")
+            action = "excluded"
+            reason = exclusion
+            conflicts = [
+                c for c in conflicts if c != "unconfirmed_or_missing_budget_date"
+            ]
+        proposed_cutoff = choice.get("cutoff") if action == "create" else None
+        if "reviewed_cutoff" in choice:
+            accepted = historical["accepted_rows"]
+            if (
+                action == "link"
+                and not conflicts
+                and len(accepted) == len(historical["observation_ids"]) == 1
+                and row_charge_keys[accepted[0]["row"]] == {key}
+                and not any(
+                    r["row"] == accepted[0]["row"] for r in control_relations or []
+                )
+                and _has_budget_dimensions(
+                    next(r for r in existing if r["row"] == accepted[0]["row"])
+                )
+                and _verified_cutoff(
+                    historical, choice, rows[accepted[0]["row"]]["cells"], files
+                )
+            ):
+                action, reason = "correction", "reviewed_statement_cutoff"
+                proposed_cutoff = choice["reviewed_cutoff"]
+            else:
+                action = "pending"
+                conflicts.append("unverified_cutoff_correction")
         proposals.append(
             {
                 "import_key": f"charge:{key}",
                 "charge_key": key,
                 "action": action,
-                "reason": historical["reason"],
+                "reason": reason,
                 "conflicts": sorted(set(conflicts)),
                 "source_amount": historical["amount"],
                 "source_sign": "positive"
@@ -249,20 +551,101 @@ def build_import_preview(
                 "existing_rows": existing,
                 "category": choice.get("category") if action == "create" else None,
                 "instrument": choice.get("instrument") if action == "create" else None,
-                "cutoff": choice.get("cutoff") if action == "create" else None,
+                "cutoff": proposed_cutoff,
                 "target_row": None,
             }
         )
-    if free_rows is not None:
-        for item, number in zip(
-            sorted(
-                (item for item in proposals if item["action"] == "create"),
-                key=lambda item: item["import_key"],
-            ),
-            sorted(free_rows),
-        ):
-            item["target_row"] = number
     by_key = {item["charge_key"]: item for item in proposals}
+    for key, group in reversals.items():
+        item = by_key[key]
+        item["reversal_group"] = group
+        if by_key[group[0]]["action"] != "create":
+            item["action"] = "pending"
+            item["conflicts"].append("unresolved_reversal")
+    paired = set()
+    for credit_key, purchase_key in rebates.items():
+        credit = by_key.get(credit_key)
+        purchase = by_key.get(purchase_key) if isinstance(purchase_key, str) else None
+        if (
+            not credit
+            or not purchase
+            or purchase_key in paired
+            or credit["action"] != "create"
+            or purchase["action"] != "create"
+            or credit["link_id"]
+            or purchase["link_id"]
+            or credit_key not in direct_dates
+            or purchase["instrument"]
+            != BBVA_CARDS.get(purchase["provenance"][0]["system"])
+            or credit["instrument"] != "BBVA Account"
+            or credit["cutoff"] != ""
+            or credit["currency"] != purchase["currency"]
+            or credit["category"] != purchase["category"]
+            or credit["budget_date"] < purchase["budget_date"]
+            or not 0
+            < _decimal(credit["budget_amount"])
+            <= -_decimal(purchase["budget_amount"])
+        ):
+            raise ValueError("invalid or unresolved reviewed rebate pair")
+        paired.add(purchase_key)
+        credit["paired_import_key"] = purchase["import_key"]
+        purchase["paired_import_key"] = credit["import_key"]
+    for item in proposals:
+        if item["action"] == "create":
+            choice = choices.get(item["charge_key"], {})
+            if "category_allocations" in choice:
+                parts = choice["category_allocations"]
+                if (
+                    item["charge_key"] not in direct_dates
+                    or item["link_id"]
+                    or "paired_import_key" in item
+                    or "reversal_group" in item
+                    or "category" in choice
+                    or free_rows is None
+                    or not isinstance(parts, dict)
+                    or len(parts) < 2
+                    or any(
+                        not isinstance(name, str)
+                        or not name
+                        or name.strip() != name
+                        or not isinstance(amount, str)
+                        or not fullmatch(r"-[0-9]+(?:[.][0-9]{1,2})?", amount)
+                        or _decimal(amount) >= 0
+                        for name, amount in parts.items()
+                    )
+                    or sum(map(_decimal, parts.values()))
+                    != _decimal(item["budget_amount"])
+                ):
+                    raise ValueError("invalid category allocation")
+                item["category_allocations"] = [
+                    {"category": name, "budget_amount": amount}
+                    for name, amount in sorted(parts.items())
+                ]
+            if not isinstance(item["budget_date"], str):
+                raise ValueError("create requires budget date")
+            month = date.fromisoformat(item["budget_date"]).strftime("%Y-%m")
+            effects[(item["currency"], month, item["cutoff"])] += _decimal(
+                item["budget_amount"]
+            )
+    if free_rows is not None:
+        available = iter(sorted(free_rows))
+        for item in sorted(
+            (item for item in proposals if item["action"] == "create"),
+            key=lambda item: item["import_key"],
+        ):
+            if "category_allocations" in item:
+                for part in item["category_allocations"]:
+                    part["target_row"] = next(available, None)
+                    if part["target_row"] is None:
+                        raise ValueError("insufficient rows for category allocation")
+                item["target_row"] = item["category_allocations"][0]["target_row"]
+            else:
+                item["target_row"] = next(available, None)
+        if any(
+            "paired_import_key" in item and item["target_row"] is None
+            for item in proposals
+        ):
+            raise ValueError("insufficient free rows for reviewed rebate pair")
     for row_number, charge_keys in row_charge_keys.items():
         if any(
             key not in by_key or by_key[key]["action"] != "correction"
@@ -282,11 +665,23 @@ def build_import_preview(
             continue
         existing_amount = _decimal(current["D"]["effective"])
         difference = desired - existing_amount
-        if not difference:
-            continue
         month = date.fromisoformat(str(current["A"]["effective"])).strftime("%Y-%m")
         currency = str(current["C"]["effective"])
         cutoff = str(current["G"]["effective"])
+        if not difference:
+            new_cutoff = by_key[next(iter(present))]["cutoff"]
+            if new_cutoff is not None:
+                effects[(currency, month, cutoff)] -= existing_amount
+                effects[(currency, month, new_cutoff)] += existing_amount
+                row_effects.append(
+                    {
+                        "row": row_number,
+                        "column": "G",
+                        "current": cutoff,
+                        "proposed": new_cutoff,
+                    }
+                )
+            continue
         effects[(currency, month, cutoff)] += difference
         row_effects.append(
             {

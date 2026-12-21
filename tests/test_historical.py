@@ -48,6 +48,15 @@ def test_snapshot_validation_preserves_formula_and_rejects_missing_cells(tmp_pat
         load_historical_snapshot(path)
 
 
+def test_merchant_followed_by_colon_and_manual_note_is_a_candidate():
+    source = pair()
+    destination = snapshot(row(description="Alpha: personal note"))
+    preview = build_historical_preview(source, result(source), destination)
+    proposal = preview["proposals"][0]
+    assert proposal["action"] == "pending"
+    assert proposal["candidates"][0]["row"] == 3
+
+
 def test_candidate_requires_review_and_no_sheet_mutation():
     source = pair()
     original = snapshot(row(formula="=-50-50"))

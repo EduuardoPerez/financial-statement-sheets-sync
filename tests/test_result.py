@@ -103,6 +103,26 @@ def test_result_is_stable_and_has_separate_identity_and_both_cases():
     assert "import_row_id" not in first["links"][0]
 
 
+def test_statement_coverage_uses_verified_close_for_prior_purchase():
+    source = pair()
+    bank = source.observations[0]
+    bank["source"]["record_type"] = "statement_transaction"
+    bank["references"]["Cuota"] = "02/06"
+    entry = source.manifest["expected_files"][0]
+    entry["observed_coverage"] = [
+        {"kind": "statement_cycle", "start": "2026-02-01", "end": "2026-02-28"}
+    ]
+    close = {"role": "statement_close", "value": "2026-02-28"}
+    bank["parsed"]["dates"].append(close)
+    link = build_reconciliation_result(source, rules_version="1.0")["links"][0]
+    assert link["coverage"]["bank"] is True
+    assert link["status"] == "pending_review"
+    assert bank["parsed"]["dates"][0]["value"] == "2026-01-12"
+    close["value"] = "2026-02-27"
+    link = build_reconciliation_result(source, rules_version="1.0")["links"][0]
+    assert link["status"] == "pending_coverage"
+
+
 def test_competition_and_incomplete_case_coverage_block_auto_confirmation():
     source = covered(
         row("bank", "bbva_visa", "100", "2026-01-12", "Shop Alpha"),

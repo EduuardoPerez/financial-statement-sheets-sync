@@ -63,6 +63,32 @@ def test_candidates_are_visible_from_both_sides_and_never_confirmed() -> None:
     assert result.operation_cases[0].alternatives == (link,)
 
 
+def test_card_compares_the_payment_regardless_of_funding_observation_ids() -> None:
+    bank = row("card", "bbva_visa", "50", "2026-03-03", "Shop")
+    for incoming, outgoing in (("a", "b"), ("b", "a")):
+        ids = {"Operación Relacionada": "operation"}
+        inflow = row(
+            incoming,
+            "mercado_pago_balance",
+            "50",
+            "2026-03-02",
+            "Ingreso de dinero",
+            native_ids=ids,
+        )
+        payment = row(
+            outgoing,
+            "mercado_pago_balance",
+            "-50",
+            "2026-03-03",
+            "Pago",
+            native_ids=ids,
+        )
+        (link,) = find_bank_candidates(package(bank, inflow, payment)).links
+        assert link.operation_observation_ids == ("a", "b")
+        assert "same_source_sign" not in link.conflicts
+        assert not link.confirmed
+
+
 def test_competing_candidates_and_sign_conflicts_remain_visible() -> None:
     first = row("bank-1", "bbva_visa", "40", "2026-02-02", "Market")
     second = row("bank-2", "macro_visa", "-40", "2026-02-02", "Market")
