@@ -59,6 +59,13 @@ def _expected_create(item: dict[str, Any]) -> dict[str, str]:
     }
 
 
+def _create_rows(item: dict[str, Any]) -> dict[int, dict[str, str]]:
+    return {
+        part["target_row"]: _expected_create({**item, **part})
+        for part in item.get("category_allocations", [item])
+    }
+
+
 def _same_row(actual: dict[str, Any], expected: dict[str, str]) -> bool:
     for column, value in expected.items():
         found = actual["cells"][column]
@@ -110,6 +117,11 @@ def apply_import_preview(
     ):
         raise ValueError("approval refers to unknown or duplicate import key")
     selected = [by_key[key] for key in approved_keys]
+    if any(
+        item.get("paired_import_key", item["import_key"]) not in approved_keys
+        for item in selected
+    ):
+        raise ValueError("approve both purchase and rebate together")
     if any(item["action"] == "pending" for item in selected):
         raise ValueError("pending proposals cannot be written")
     if any(item["action"] not in {"create", "link", "correction"} for item in selected):
@@ -128,34 +140,34 @@ def apply_import_preview(
     if current["sheet_id"] != preview["sheet_id"]:
         raise ValueError("destination differs from preview")
     rows = {item["row"]: item for item in current["rows"]}
-    effect_rows = {effect["row"] for effect in preview["row_effects"]}
+    effect_columns = {
+        effect["row"]: effect.get("column", "D") for effect in preview["row_effects"]
+    }
     approved_rows: dict[str, list[int]] = {}
     already_applied = True
     for item in selected:
         key = item["import_key"]
         found = _relations_for(relations, key)
         if item["action"] == "create":
+            targets = _create_rows(item)
             if any(
-                relation["row"] == item["target_row"] and relation["import_key"] != key
+                relation["row"] in targets and relation["import_key"] != key
                 for relation in relations
             ):
                 raise ValueError("approved row has another import key")
             if found:
-                if (
-                    len(found) != 1
-                    or next(iter(found.values())) != item["budget_amount"]
-                ):
+                if found.keys() != targets.keys():
+                    raise ValueError("import key conflicts with approved target row")
+                if found != {n: row["D"] for n, row in targets.items()}:
                     raise ValueError(
                         "import key conflicts with another row or allocation"
                     )
-                number = next(iter(found))
-                if number != item["target_row"]:
-                    raise ValueError("import key conflicts with approved target row")
-                if number not in rows or not _same_row(
-                    rows[number], _expected_create(item)
+                if any(
+                    n not in rows or not _same_row(rows[n], row)
+                    for n, row in targets.items()
                 ):
                     raise ValueError("uncertain prior write: destination row differs")
-                approved_rows[key] = [number]
+                approved_rows[key] = sorted(targets)
             else:
                 already_applied = False
         else:
@@ -176,11 +188,7 @@ def apply_import_preview(
                     if actual is None:
                         raise ValueError("uncertain prior write: row missing")
                     for column, prior in original.items():
-                        if column in {"row", "fingerprint"} or (
-                            column == "amount"
-                            and item["action"] == "correction"
-                            and number in effect_rows
-                        ):
+                        if column in {"row", "fingerprint"}:
                             continue
                         letter = {
                             "date": "A",
@@ -191,6 +199,11 @@ def apply_import_preview(
                             "cutoff": "G",
                             "category": "H",
                         }[column]
+                        if (
+                            item["action"] == "correction"
+                            and effect_columns.get(number) == letter
+                        ):
+                            continue
                         if actual["cells"][letter] != prior:
                             raise ValueError(
                                 "uncertain prior write: manual field differs"
@@ -201,6 +214,14 @@ def apply_import_preview(
                         actual = rows.get(effect["row"])
                         if actual is None:
                             raise ValueError("uncertain prior write: row missing")
+                        if effect_columns[effect["row"]] == "G":
+                            if found and actual["cells"]["G"] != {
+                                "effective": effect["proposed"]
+                            }:
+                                raise ValueError(
+                                    "uncertain prior write: corrected cutoff differs"
+                                )
+                            continue
                         amount = actual["cells"]["D"]
                         if found and (
                             amount.get("value_type") != "numberValue"
@@ -236,24 +257,26 @@ def apply_import_preview(
                 "uncertain prior write: relation exists before input change"
             )
         if item["action"] == "create":
-            number = item["target_row"]
-            if number not in available:
-                raise ValueError("stale or unavailable approved target row")
-            available.remove(number)
-            expected = _expected_create(item)
-            requests.extend(
-                [
-                    _update(
-                        data_sheet,
-                        number,
-                        0,
-                        [_date_cell(expected["A"])]
-                        + [_cell(expected[c], numeric=c == "D") for c in "BCDE"],
-                    ),
-                    _update(data_sheet, number, 6, [_cell(expected[c]) for c in "GH"]),
-                ]
-            )
-            allocations = {number: item["budget_amount"]}
+            targets = _create_rows(item)
+            for number, expected in targets.items():
+                if number not in available:
+                    raise ValueError("stale or unavailable approved target row")
+                available.remove(number)
+                requests.extend(
+                    [
+                        _update(
+                            data_sheet,
+                            number,
+                            0,
+                            [_date_cell(expected["A"])]
+                            + [_cell(expected[c], numeric=c == "D") for c in "BCDE"],
+                        ),
+                        _update(
+                            data_sheet, number, 6, [_cell(expected[c]) for c in "GH"]
+                        ),
+                    ]
+                )
+            allocations = {n: row["D"] for n, row in targets.items()}
         else:
             allocations = {
                 entry["row"]: entry["allocation"] for entry in item["accepted_rows"]
@@ -287,9 +310,14 @@ def apply_import_preview(
         }
         if set(correction_rows[number]) != all_keys:
             raise ValueError("shared-row correction needs every charge approval")
-        requests.append(
-            _update(data_sheet, number, 3, [_cell(effect["proposed"], numeric=True)])
-        )
+        if effect_columns[number] == "G":
+            requests.append(_update(data_sheet, number, 6, [_cell(effect["proposed"])]))
+        else:
+            requests.append(
+                _update(
+                    data_sheet, number, 3, [_cell(effect["proposed"], numeric=True)]
+                )
+            )
 
     sheet.batch_update(requests)
     after, after_relations, _ = sheet.read()
@@ -299,25 +327,32 @@ def apply_import_preview(
         if current_row is None:
             raise ValueError("uncertain write result: existing row disappeared")
         for column, cell in before["cells"].items():
-            if column == "D" and number in correction_rows and number in effect_rows:
+            if number in correction_rows and column == effect_columns.get(number):
                 continue
             if current_row["cells"][column] != cell:
                 raise ValueError("uncertain write result: manual field changed")
     for item in selected:
         key = item["import_key"]
         expected = (
-            {number: item["budget_amount"] for number in approved_rows[key]}
+            {n: row["D"] for n, row in _create_rows(item).items()}
             if item["action"] == "create"
             else {entry["row"]: entry["allocation"] for entry in item["accepted_rows"]}
         )
         if _relations_for(after_relations, key) != expected:
             raise ValueError("uncertain write result: control relation differs")
-        if item["action"] == "create" and not _same_row(
-            after_rows[approved_rows[key][0]], _expected_create(item)
+        if item["action"] == "create" and any(
+            n not in after_rows or not _same_row(after_rows[n], row)
+            for n, row in _create_rows(item).items()
         ):
             raise ValueError("uncertain write result: created row differs")
     for effect in preview["row_effects"]:
         if effect["row"] in correction_rows:
+            if effect_columns[effect["row"]] == "G":
+                if after_rows[effect["row"]]["cells"]["G"] != {
+                    "effective": effect["proposed"]
+                }:
+                    raise ValueError("uncertain write result: corrected cutoff differs")
+                continue
             amount = after_rows[effect["row"]]["cells"]["D"]
             if amount.get("value_type") != "numberValue" or _decimal(
                 amount["effective"]

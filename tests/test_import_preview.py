@@ -74,6 +74,31 @@ def test_direct_charge_requires_reviewed_date_and_verified_cycle(blocker):
         assert preview["effects"][0]["amount"] == "-100"
 
 
+@pytest.mark.parametrize(
+    ("system", "description", "reason"),
+    [
+        ("bbva_visa", "SU PAGO EN PESOS", "card_payment"),
+        ("bbva_account", "Transferencia inmediata", "own_transfer"),
+    ],
+)
+def test_excluded_movement_is_visible_and_never_allocated(system, description, reason):
+    source = covered(source_row("item", system, "-25", "2026-01-12", description))
+    reviewed = result(source)
+    choice = {"exclude_from_budget": reason}
+    options = {"rules_document": RULES, "choices": {"observation:item": choice}}
+    preview = build_import_preview(
+        source, reviewed, snapshot(), free_rows=[3], **options
+    )
+    assert preview["summary"] == {"excluded": 1}
+    assert preview["effects"] == []
+    (proposal,) = preview["proposals"]
+    assert proposal["target_row"] is None
+    assert proposal["reason"] == reason
+    choice["direct_budget_date"] = "2026-01-12"
+    with pytest.raises(ValueError, match="budget exclusion"):
+        build_import_preview(source, reviewed, snapshot(), **options)
+
+
 def test_create_requires_manual_fields_and_exposes_source_and_wallet_evidence():
     source = pair()
     reviewed = result(source)
@@ -437,3 +462,238 @@ def test_confirmed_funding_signal_cannot_be_imported_as_a_second_expense():
     assert preview["proposals"][0]["action"] == "pending"
     assert "funding_signal_not_purchase" in preview["proposals"][0]["conflicts"]
     assert preview["effects"] == []
+
+
+@pytest.mark.parametrize(
+    "blocker",
+    [None, "same_reference", "no_control", "changed_row", "wrong_cycle", "no_review"],
+)
+def test_reviewed_recurring_charge_distinguishes_prior_controlled_cycle(blocker):
+    first = source_row(
+        "prior",
+        "bbva_visa",
+        "100",
+        "2026-01-12",
+        "Shop Alpha",
+        references={"source_reference": "123"},
+    )
+    second = source_row(
+        "new",
+        "bbva_visa",
+        "100",
+        "2026-02-12",
+        "Shop Alpha",
+        references={
+            "source_reference": "123" if blocker == "same_reference" else "456"
+        },
+    )
+    source = covered(first, second)
+    for month, charge in enumerate((first, second), 1):
+        close = f"2026-0{month}-25"
+        charge["source"]["record_type"] = "statement_transaction"
+        charge["parsed"]["dates"].append({"role": "statement_close", "value": close})
+        source.manifest["expected_files"][month - 1]["observed_coverage"] = [
+            {"kind": "statement_cycle", "start": f"2026-0{month}-01", "end": close}
+        ]
+    prior = row()
+    prior["cells"]["E"]["effective"] = "BBVA Visa"
+    if blocker == "changed_row":
+        prior["cells"]["A"]["effective"] = "2026-01-13"
+    if blocker == "wrong_cycle":
+        first["parsed"]["dates"][-1]["value"] = "2026-02-25"
+    key = "charge:observation:prior"
+    choice = {
+        "direct_budget_date": "2026-02-12",
+        "instrument": "BBVA Visa",
+        "category": "Food",
+        "cutoff": "February",
+    }
+    if blocker != "no_review":
+        choice["distinct_prior_import"] = key
+    preview = build_import_preview(
+        source,
+        result(source),
+        snapshot(prior),
+        rules_document=RULES,
+        control_relations=[]
+        if blocker == "no_control"
+        else [{"import_key": key, "row": 3, "allocation": "-100"}],
+        choices={"observation:new": choice},
+        free_rows=[4],
+    )
+    creates = [x for x in preview["proposals"] if x["action"] == "create"]
+    assert [x["target_row"] for x in creates] == ([] if blocker else [4])
+
+
+@pytest.mark.parametrize(
+    "blocker",
+    [
+        None,
+        "control",
+        "existing",
+        "other_reference",
+        "other_credit",
+        "extra",
+        "same_line",
+        "unreviewed",
+        "other_cycle",
+    ],
+)
+def test_reviewed_statement_reversal_keeps_one_net_charge(blocker):
+    records = []
+    for index, amount in enumerate(["100", "100", "-100"]):
+        rec = source_row(
+            str(index),
+            "bbva_visa",
+            amount,
+            "2026-01-12",
+            "Shop Alpha",
+            references={"source_reference": "123*" if index < 2 else "123"},
+        )
+        rec["source"].update(
+            record_type="statement_transaction",
+            file_id="file-0",
+            locator=f"line:{index}",
+        )
+        rec["parsed"]["dates"].append(
+            {"role": "statement_close", "value": "2026-01-30"}
+        )
+        records.append(rec)
+    if blocker == "other_reference":
+        records[2]["references"]["source_reference"] = "456"
+    if blocker == "other_credit":
+        records[2]["parsed"]["amount"] = "-90"
+    if blocker == "other_cycle":
+        records[2]["parsed"]["dates"][1]["value"] = "2026-02-28"
+    if blocker == "same_line":
+        records[2]["source"]["locator"] = "line:1"
+    if blocker == "extra":
+        extra = deepcopy(records[1])
+        extra["observation_id"] = "extra"
+        extra["source"]["locator"] = "line:3"
+        records.append(extra)
+    source = covered(*records)
+    source.manifest["expected_files"] = source.manifest["expected_files"][:1]
+    source.manifest["expected_files"][0]["observed_coverage"] = [
+        {"kind": "statement_cycle", "start": "2026-01-01", "end": "2026-01-30"}
+    ]
+    choice = {
+        "direct_budget_date": "2026-01-12",
+        "category": "Food",
+        "instrument": "BBVA Visa",
+        "cutoff": "Enero",
+    }
+    if blocker != "unreviewed":
+        choice["reviewed_reversal"] = ["observation:1", "observation:2"]
+    preview = build_import_preview(
+        source,
+        result(source),
+        snapshot(row()) if blocker == "existing" else snapshot(),
+        rules_document=RULES,
+        choices={"observation:0": choice},
+        free_rows=[4],
+        control_relations=[
+            {"row": 3, "import_key": "charge:observation:2", "allocation": "100"}
+        ]
+        if blocker == "control"
+        else [],
+    )
+    if blocker:
+        assert preview["effects"] == []
+        assert not any(x["action"] == "create" for x in preview["proposals"])
+    else:
+        assert preview["summary"] == {"create": 1, "excluded": 2}
+        assert preview["effects"][0]["amount"] == "-100"
+        assert preview["proposals"][0]["reversal_group"] == [
+            "observation:0",
+            "observation:1",
+            "observation:2",
+        ]
+
+
+@pytest.mark.parametrize(
+    "blocker",
+    [
+        None,
+        "reference",
+        "line",
+        "missing",
+        "extra",
+        "changed",
+        "total",
+        "choice",
+        "cutoff",
+    ],
+)
+@pytest.mark.parametrize("split", [True, False])
+def test_reviewed_distinct_same_day_coupon(blocker, split):
+    records = []
+    for index, (name, amount) in enumerate([("prior", "100"), ("new", "17")]):
+        charge = source_row(
+            name,
+            "bbva_visa",
+            amount,
+            "2026-01-12",
+            "Shop Alpha",
+            references={"source_reference": str(100 + index)},
+        )
+        charge["source"].update(
+            record_type="statement_transaction",
+            file_id="file-0",
+            locator=f"line:{index}",
+        )
+        charge["parsed"]["dates"].append(
+            {"role": "statement_close", "value": "2026-01-30"}
+        )
+        records.append(charge)
+    if blocker == "reference":
+        records[1]["references"]["source_reference"] = "100"
+    if blocker == "line":
+        records[1]["source"]["locator"] = "line:0"
+    source = covered(*records)
+    source.manifest["expected_files"] = source.manifest["expected_files"][:1]
+    source.manifest["expected_files"][0]["observed_coverage"] = [
+        {"kind": "statement_cycle", "start": "2026-01-01", "end": "2026-01-30"}
+    ]
+    key = "charge:observation:prior"
+    rows = [row(3, amount="-60"), row(4, amount="-41" if blocker == "total" else "-40")]
+    if not split:
+        rows = [row(3, amount="-101" if blocker == "total" else "-100")]
+    controls = []
+    for r in rows:
+        r["cells"]["E"]["effective"] = "BBVA Visa"
+        controls.append(
+            {
+                "row": r["row"],
+                "import_key": key,
+                "allocation": r["cells"]["D"]["effective"],
+            }
+        )
+    if blocker == "missing":
+        controls.pop()
+    if blocker == "extra":
+        controls.append({"row": 6, "import_key": key, "allocation": "-1"})
+    if blocker == "changed":
+        rows[-1]["cells"]["D"]["effective"] = "-39"
+    if blocker == "cutoff":
+        rows[-1]["cells"]["G"]["effective"] = "February"
+    choice = {
+        "instrument": "BBVA Visa",
+        "cutoff": "January",
+        "category": "Other",
+        "direct_budget_date": "2026-01-12",
+    }
+    if blocker != "choice":
+        choice["distinct_prior_import"] = key
+    preview = build_import_preview(
+        source,
+        result(source),
+        snapshot(*rows),
+        rules_document=RULES,
+        choices={"observation:new": choice},
+        control_relations=controls,
+        free_rows=[5],
+    )
+    assert [
+        p["target_row"] for p in preview["proposals"] if p["action"] == "create"
+    ] == ([] if blocker else [5])

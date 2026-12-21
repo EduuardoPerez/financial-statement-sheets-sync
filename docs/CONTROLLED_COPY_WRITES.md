@@ -34,7 +34,7 @@ stop and rebuild the preview after investigating the discrepancy.
    `_Import Control` relations and verified free-row inventory. Keep the complete
    artifact private.
 2. Review every selected proposal, its source evidence, sign, exact allocation,
-   exact `target_row` for each create, month and cutoff effects, manual fields,
+   exact `target_row` and amount for each category in a create, month and cutoff effects, manual fields,
    and unresolved conflicts. Confirm that every selected action is `create`, `link`,
    or `correction`. Pending actions never write. For a shared-row correction,
    approve every charge involved in that row.
@@ -48,7 +48,8 @@ stop and rebuild the preview after investigating the discrepancy.
    relations and free rows, and sends one `spreadsheets.batchUpdate` for the
    selected group. It reads back the input cells and control records before
    returning `applied`. Creation writes A:E and G:H of the approved free row.
-   Linkage writes only control records. Correction writes only D once per row. Spill
+   Linkage writes only control records. Amount correction writes only D once per
+   row. A separate reviewed statement cutoff correction writes only G. Spill
    formulas in F and I:K and unrelated manual values remain untouched.
 
 The target row's date is sent as a Sheets date serial so dependent `YEAR` and
