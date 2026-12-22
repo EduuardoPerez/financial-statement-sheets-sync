@@ -28,6 +28,19 @@ the same digest over its exported effective cases and rejects either mismatch.
 The processor package movement digest is instead the SHA-256 of the actual
 JSONL bytes; do not recompute it from parsed observations.
 
+## Repeated inputs and changed packages
+
+The processor `compare-packages PREVIOUS CURRENT` report identifies revised files,
+changed paths, repeated file identities, and overlapping verified intervals.
+`load_package` retains all manifest declarations and validates the raw JSONL
+count and digest. For a byte-identical file supplied through distinct paths,
+matching file metadata and identical observation records with exactly one
+occurrence per declared copy are required. The returned observations contain
+one logical record per verified observation identity. Distinct observations,
+including equal-date/amount charges with different references, are retained.
+Conflicting repeated inputs remain invalid. Treat a changed manifest digest as
+a rebuild of downstream evidence and require new approval for a new preview.
+
 ## Durable checkpoint for a future run
 
 Record a versioned run identifier and explicit input/configuration references;

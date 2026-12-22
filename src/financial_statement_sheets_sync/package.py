@@ -125,18 +125,20 @@ def _coverage(value: Any, location: str) -> list[dict[str, Any]]:
 
 def _file_entries(
     manifest: dict[str, Any], directory: Path
-) -> dict[str, dict[str, Any]]:
+) -> tuple[dict[str, dict[str, Any]], dict[str, int]]:
     entries = _array(manifest.get("expected_files"), "manifest.expected_files")
     files: dict[str, dict[str, Any]] = {}
+    copies: dict[str, int] = {}
+    paths: set[str] = set()
     for index, item in enumerate(entries):
         location = f"manifest.expected_files[{index}]"
         entry = _object(item, location)
         file_id = _string(entry.get("file_id"), f"{location}.file_id")
         assert file_id is not None
-        if file_id in files:
-            _fail(f"{location}.file_id", "duplicate file ID")
-        files[file_id] = entry
         _relative_path(entry.get("path"), f"{location}.path", directory)
+        if entry["path"] in paths:
+            _fail(f"{location}.path", "duplicate input path")
+        paths.add(entry["path"])
         _string(entry.get("system"), f"{location}.system")
         status = _string(entry.get("status"), f"{location}.status")
         if status not in ("complete", "partial", "missing", "unreadable"):
@@ -158,7 +160,20 @@ def _file_entries(
             _fail(f"{location}.rows_emitted", "unavailable file emitted records")
         _diagnostics(entry.get("errors"), f"{location}.errors")
         _diagnostics(entry.get("warnings"), f"{location}.warnings")
-    return files
+        if file_id in files:
+            previous = files[file_id]
+            if (
+                entry["sha256"] is None
+                or entry["status"] not in ("complete", "partial")
+                or {k: v for k, v in entry.items() if k != "path"}
+                != {k: v for k, v in previous.items() if k != "path"}
+            ):
+                _fail(f"{location}.file_id", "conflicting duplicate file ID")
+            copies[file_id] += 1
+        else:
+            files[file_id] = entry
+            copies[file_id] = 1
+    return files, copies
 
 
 def _observation(
@@ -269,7 +284,7 @@ def load_package(directory: Path) -> ReconciliationPackage:
     expected_count = _integer(
         movements.get("record_count"), "manifest.movements.record_count"
     )
-    files = _file_entries(manifest, directory)
+    files, copies = _file_entries(manifest, directory)
     if not isinstance(manifest.get("complete"), bool):
         _fail("manifest.complete", "expected a boolean")
     if manifest["complete"] and any(
@@ -296,7 +311,8 @@ def load_package(directory: Path) -> ReconciliationPackage:
     if hashlib.sha256(payload).hexdigest() != movements["sha256"]:
         _fail("manifest.movements.sha256", "digest mismatch")
     records: list[dict[str, Any]] = []
-    seen: set[str] = set()
+    seen: dict[str, dict[str, Any]] = {}
+    occurrences: dict[str, int] = {}
     counts = dict.fromkeys(files, 0)
     try:
         lines = payload.decode("utf-8").splitlines()
@@ -311,21 +327,34 @@ def load_package(directory: Path) -> ReconciliationPackage:
         except json.JSONDecodeError as exc:
             _fail(location, f"invalid JSON: {exc}")
         observation_id = _observation(record, location, version, files)
+        file_id = record["source"]["file_id"]
         if observation_id in seen:
-            _fail(f"{location}.observation_id", "duplicate observation ID")
-        seen.add(observation_id)
-        counts[record["source"]["file_id"]] += 1
-        records.append(record)
-    if len(records) != expected_count:
+            if copies[file_id] == 1 or seen[observation_id] != record:
+                _fail(f"{location}.observation_id", "duplicate observation ID")
+        else:
+            seen[observation_id] = record
+            records.append(record)
+        occurrences[observation_id] = occurrences.get(observation_id, 0) + 1
+        counts[file_id] += 1
+    if sum(counts.values()) != expected_count:
         _fail("manifest.movements.record_count", "record count mismatch")
-    if sum(file["rows_emitted"] for file in files.values()) != expected_count:
+    if (
+        sum(file["rows_emitted"] * copies[key] for key, file in files.items())
+        != expected_count
+    ):
         _fail(
             "manifest.expected_files", "emitted row total differs from movement count"
         )
     for file_id, count in counts.items():
-        if count != files[file_id]["rows_emitted"]:
+        if count != files[file_id]["rows_emitted"] * copies[file_id]:
             _fail(
                 f"manifest.expected_files[{file_id}].rows_emitted",
                 "file record count mismatch",
+            )
+    for observation_id, record in seen.items():
+        if occurrences[observation_id] != copies[record["source"]["file_id"]]:
+            _fail(
+                "manifest.expected_files",
+                "inconsistent repeated-file observation counts",
             )
     return ReconciliationPackage(manifest, tuple(records))
