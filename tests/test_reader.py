@@ -199,3 +199,31 @@ def test_rejects_missing_nullable_required_field(
 
     with pytest.raises(ValueError, match=rf"movements.jsonl:1.{section}.{field}"):
         load_package(tmp_path)
+
+
+@pytest.mark.parametrize(
+    "damage", [None, "changed_record", "changed_metadata", "wrong_count"]
+)
+def test_repeated_byte_identical_input_preserves_one_observation(
+    tmp_path: Path, damage: str | None
+) -> None:
+    manifest, record = package(tmp_path)
+    alias = deepcopy(manifest["expected_files"][0])
+    alias["path"] = "renamed.csv"
+    second = deepcopy(record)
+    if damage == "changed_record":
+        second["parsed"]["amount"] = "11.00"
+    if damage == "changed_metadata":
+        alias["observed_coverage"] = [
+            {"kind": "transaction_dates", "start": "2026-01-01", "end": "2026-01-02"}
+        ]
+    manifest["expected_files"].append(alias)
+    records = [record, second] if damage != "wrong_count" else [record]
+    write_package(tmp_path, manifest, records)
+    if damage:
+        with pytest.raises(ValueError):
+            load_package(tmp_path)
+    else:
+        result = load_package(tmp_path)
+        assert result.observations == (record,)
+        assert result.manifest == manifest
