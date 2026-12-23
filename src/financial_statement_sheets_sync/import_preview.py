@@ -6,6 +6,7 @@ from decimal import Decimal
 from re import fullmatch
 from typing import Any
 
+from .adjustment_cycles import audit_adjustments
 from .budget_policy import scoped_category, unpack_choices
 from .historical import (
     _decimal,
@@ -767,6 +768,11 @@ def build_import_preview(
         "row_effects": row_effects,
         "summary": dict(sorted(Counter(item["action"] for item in proposals).items())),
     }
+    adjustment_audit = audit_adjustments(
+        package, proposals, snapshot, control_relations or []
+    )
+    if adjustment_audit:
+        preview["adjustment_audit"] = adjustment_audit
     preview["preview_digest"] = _digest(preview)
     return preview
 

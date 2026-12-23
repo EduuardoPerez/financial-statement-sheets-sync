@@ -207,3 +207,22 @@ redistribution. No missing charge is fabricated. A duplicate index prevents
 new allocations until reviewed. Series without explicit purchase references
 remain outside this audit. Existing historical rows retain their categories.
 SYNC-08 can consume the optional result field for cycle reconciliation.
+
+## Statement adjustment coverage
+
+The optional adjustment_audit field reports tax, fee, reversal and refund
+observations from card statements grouped by institution, currency,
+verified statement close, adjustment kind and explicit adjustment_group
+or source_reference. Descriptions provide a conservative candidate kind
+when no explicit type exists. An unknown reference remains individual.
+The report preserves separate signed source amounts and observation IDs even
+for a zero-net pair. Allocation coverage requires a matching import key or
+accepted registry allocation, source/budget date, currency, close month and
+visible row total. Proposed creates are separate from observed allocation
+coverage. Repeated source observations are retained under their charge identity.
+An omitted debit and credit remain pending even when the source and
+allocated net both equal zero; earlier cycles and unrelated equal amounts
+cannot satisfy those identities. Partial offsets remain visible and do not
+erase any expense. SYNC-08 consumes this read-only evidence independently
+of aggregate totals. Unknown coverage and non-card adjustment sources require
+further review.
