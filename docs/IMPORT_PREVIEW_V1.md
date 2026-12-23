@@ -226,3 +226,23 @@ cannot satisfy those identities. Partial offsets remain visible and do not
 erase any expense. SYNC-08 consumes this read-only evidence independently
 of aggregate totals. Unknown coverage and non-card adjustment sources require
 further review.
+
+## Reviewed third-party reimbursements
+
+For each explicitly reviewed incoming BBVA account credit, supply its
+direct_budget_date and a reviewed_reimbursement object containing
+purchase_key, relationship ("third_party") and payer_reference. The source
+must be a positive account export with confirmed source identity and the
+same payer reference; self-transfer evidence blocks this path. Repeated
+identical observations of the confirmed identity are counted once.
+The original gross expense must be present in the reviewed proposal set.
+Include every known reimbursement for that expense in the same choices
+input, including existing reviewed links, to verify the cumulative amount.
+The preview reports gross, individual credit keys and net independently of
+the card subtotal. Each credit retains its own posting/budget month.
+Categories must be consistent with the verified gross expense. New or
+corrected rows in one group require approval together. Existing historical
+registry, amount correction, and exact-preview retry gates continue to apply.
+Ambiguous payer identity, excess credits, overlapping rebate/reversal
+relationships, or unverified original expenses require further review.
+This contract does not infer relationships from payer history.

@@ -133,10 +133,24 @@ def _verified_direct_date(
     files: dict[str, dict[str, Any]],
     *,
     rebate: bool = False,
+    reimbursement: dict[str, Any] | None = None,
 ) -> str | None:
     source = charge["source"]
     parsed = charge["parsed"]
-    if rebate:
+    if reimbursement is not None:
+        if (
+            source["system"] != "bbva_account"
+            or source.get("record_type") != "export_transaction"
+            or _decimal(parsed["amount"]) <= 0
+            or charge["source_identity"]["status"] != "confirmed"
+            or reimbursement.get("relationship") != "third_party"
+            or not reimbursement.get("payer_reference")
+            or charge["references"].get("payer_reference")
+            != reimbursement["payer_reference"]
+            or charge["references"].get("counterparty_type") == "self"
+        ):
+            return None
+    elif rebate:
         if (
             source["system"] != "bbva_account"
             or source.get("record_type") != "export_transaction"
@@ -165,7 +179,7 @@ def _verified_direct_date(
     entry = files.get(source["file_id"], {})
     if entry.get("system") != source["system"] or entry.get("status") != "complete":
         return None
-    if rebate:
+    if rebate or reimbursement is not None:
         return reviewed_date
     closes = {
         stamp["value"]
@@ -190,6 +204,7 @@ def build_historical_preview(
     registry: dict[str, Any] | None = None,
     direct_budget_dates: dict[str, str] | None = None,
     reviewed_installments: dict[str, dict[str, Any]] | None = None,
+    reviewed_reimbursements: dict[str, dict[str, Any]] | None = None,
     rebate_keys: set[str] | None = None,
 ) -> dict[str, Any]:
     """Propose historical actions; never change rows or accept candidate links."""
@@ -304,8 +319,10 @@ def build_historical_preview(
         direct_date = None
         if (
             key in direct_budget_dates
-            and len(grouped_charges) == 1
-            and charge["observation_id"] not in linked_ids
+            and (len(grouped_charges) == 1 or key in (reviewed_reimbursements or {}))
+            and not any(
+                item["observation_id"] in linked_ids for item in grouped_charges
+            )
             and package.manifest.get("complete") is True
         ):
             if key in (reviewed_installments or {}):
@@ -321,7 +338,19 @@ def build_historical_preview(
                     direct_budget_dates[key],
                     files,
                     rebate=key in (rebate_keys or set()),
+                    reimbursement=(reviewed_reimbursements or {}).get(key),
                 )
+            if key in (reviewed_reimbursements or {}) and any(
+                _verified_direct_date(
+                    item,
+                    direct_budget_dates[key],
+                    files,
+                    reimbursement=(reviewed_reimbursements or {}).get(key),
+                )
+                != direct_date
+                for item in grouped_charges
+            ):
+                direct_date = None
             budget_date = direct_date
         indistinguishable_keys = {
             matching_key

@@ -348,6 +348,11 @@ def build_import_preview(
         for key, choice in choices.items()
         if isinstance(choice, dict) and "rebate_for" in choice
     }
+    reimbursements = {
+        key: choice["reviewed_reimbursement"]
+        for key, choice in choices.items()
+        if isinstance(choice, dict) and "reviewed_reimbursement" in choice
+    }
     history = build_historical_preview(
         package,
         result,
@@ -360,6 +365,7 @@ def build_import_preview(
             if isinstance(choice, dict) and "reviewed_installment" in choice
         },
         rebate_keys=set(rebates),
+        reviewed_reimbursements=reimbursements,
     )
     controlled_keys = {relation["import_key"] for relation in (control_relations or [])}
     reversals = _reviewed_reversals(
@@ -489,7 +495,7 @@ def build_import_preview(
             required: tuple[str, ...] = ("category", "instrument", "cutoff")
             if "category_allocations" in choice:
                 required = ("instrument", "cutoff")
-            if key in rebates:
+            if key in rebates or key in reimbursements:
                 required = ("category", "instrument")
             if not all(
                 isinstance(choice.get(field), str) and choice[field].strip()
@@ -632,6 +638,73 @@ def build_import_preview(
         paired.add(purchase_key)
         credit["paired_import_key"] = purchase["import_key"]
         purchase["paired_import_key"] = credit["import_key"]
+    reimbursement_groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for key, review in reimbursements.items():
+        if key not in by_key or not isinstance(review, dict):
+            raise ValueError("invalid reimbursement review")
+        reimbursement_groups[review["purchase_key"]].append(by_key[key])
+    for purchase_key, credits in reimbursement_groups.items():
+        purchase = by_key.get(purchase_key)
+        if not purchase or purchase["action"] not in {"create", "link", "correction"}:
+            raise ValueError("reimbursement purchase requires verified gross expense")
+        if any(
+            "paired_import_key" in item or "reversal_group" in item
+            for item in [purchase, *credits]
+        ):
+            raise ValueError("overlapping reimbursement allocation")
+        gross = -_decimal(purchase["budget_amount"])
+        credit_total = sum(
+            (_decimal(item["budget_amount"]) for item in credits), Decimal()
+        )
+        if gross <= 0 or credit_total > gross:
+            raise ValueError("reimbursements exceed original gross expense")
+        category = purchase["category"]
+        if purchase["action"] in {"link", "correction"}:
+            categories = {
+                item["category"]["effective"] for item in purchase["existing_rows"]
+            }
+            category = next(iter(categories)) if len(categories) == 1 else None
+        for credit in credits:
+            if (
+                credit["action"] not in {"create", "link", "correction"}
+                or credit["currency"] != purchase["currency"]
+                or _decimal(credit["budget_amount"]) <= 0
+                or credit["budget_date"] is None
+                or purchase["budget_date"] is None
+                or credit["budget_date"] < purchase["budget_date"]
+                or not category
+                or (
+                    credit["action"] == "create"
+                    and (
+                        credit["category"] != category
+                        or credit["instrument"] != "BBVA Account"
+                        or credit["cutoff"] != ""
+                    )
+                )
+                or (
+                    credit["action"] in {"link", "correction"}
+                    and any(
+                        item["category"]["effective"] != category
+                        for item in credit["existing_rows"]
+                    )
+                )
+            ):
+                raise ValueError("invalid or unresolved reimbursement")
+        pending_keys = [
+            item["import_key"]
+            for item in [purchase, *credits]
+            if item["action"] in {"create", "correction"}
+        ]
+        for item in [purchase, *credits]:
+            item["reimbursement_group"] = {
+                "purchase_key": purchase["import_key"],
+                "credit_keys": sorted(credit["import_key"] for credit in credits),
+                "gross": str(gross),
+                "credits": str(credit_total),
+                "net": str(gross - credit_total),
+            }
+            if item["action"] in {"create", "correction"}:
+                item["required_import_keys"] = sorted(pending_keys)
     for item in proposals:
         if item["action"] == "create":
             choice = choices.get(item["charge_key"], {})
@@ -641,6 +714,7 @@ def build_import_preview(
                     item["charge_key"] not in direct_dates
                     or item["link_id"]
                     or "paired_import_key" in item
+                    or "reimbursement_group" in item
                     or "reversal_group" in item
                     or "category" in choice
                     or free_rows is None

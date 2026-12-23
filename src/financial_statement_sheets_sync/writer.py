@@ -122,6 +122,11 @@ def apply_import_preview(
         for item in selected
     ):
         raise ValueError("approve both purchase and rebate together")
+    if any(
+        not set(item.get("required_import_keys", [])) <= set(approved_keys)
+        for item in selected
+    ):
+        raise ValueError("approve the complete reimbursement group")
     if any(item["action"] == "pending" for item in selected):
         raise ValueError("pending proposals cannot be written")
     if any(item["action"] not in {"create", "link", "correction"} for item in selected):
