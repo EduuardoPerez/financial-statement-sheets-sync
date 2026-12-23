@@ -28,7 +28,7 @@ provenance, source amount and sign, destination amount, currency, dates,
 installment, references, wallet components, historical candidates and accepted
 rows. Existing rows include each input cell's effective value and entered
 formula; date and amount cells also retain the entered value type when read
-from Sheets. A create needs explicit category, instrument and cutoff choices.
+from Sheets. A create needs a category, instrument and cutoff. The category may come from explicit choices or a scoped processor decision as described below.
 A reviewed direct card charge can also supply `direct_budget_date` in its
 charge choice. The ISO date must match a source transaction date within the
 verified statement cycle. This path requires a single positive statement
@@ -120,3 +120,47 @@ amount, or corrected amount, must remain numeric cells; equal-looking text is
 not the approved effect. A retry does not require the sheet to return to its
 pre-write state. Real-sheet writes still require a current reviewed preview
 and explicit approval.
+
+## Effective-dated category decisions
+
+The existing choices mapping remains supported. To consume the processor's
+source-decision replay, pass the following versioned document through the same
+choices input (including the orchestrator's choices file):
+
+```json
+{
+  "schema_version": "1.0",
+  "artifact_kind": "budget_policy_choices",
+  "choices": {},
+  "decision_context": {},
+  "source_decisions": {}
+}
+```
+
+Replace the empty context and artifact objects with the complete processor
+replay context and export. Choices retains the existing charge-key mapping.
+Create the context from reviewed evidence, using the canonical SHA-256 of each
+current source observation and its proposed budget effective date. Historical
+evidence and reviewed merchant/item attributes must be supplied from verified
+sources. The processor owns scope matching, precedence and correction replay.
+The synchronizer checks the context and payload digests, current observations,
+selected revision scope, evidence, dates, policy version and category. It
+rejects mismatches rather than extrapolating an override to another purchase.
+
+A transaction or finite-set decision is explicit owner provenance. A reusable
+rule or policy outcome remains policy-derived. An explicit current category or
+split can override reusable policy; conflict with a confirmed scoped owner
+decision requires review. Conflicting, cancelled or stale replay outcomes remain
+pending. Categories are only applied to new rows; existing links and amount or
+cutoff corrections preserve recorded categories. This applies independently to
+each destination snapshot, including individual and shared budgets. Identity,
+amount, date and allocation review gates continue to apply. A proposal includes
+the replay outcome and revision references when consulted. Both input digests
+pin the entire choices document, including the context and replay, and the
+writer requires the exact approved preview and matching inputs on retry.
+
+To reproduce a synthetic integration, export the replay from the processor
+journal using its documented source-decisions command, then provide the above
+choices document to preview and verification. No live workbook access is
+required. The caller remains responsible for verifying external historical
+evidence and obtaining approval of the specific preview before any write.
