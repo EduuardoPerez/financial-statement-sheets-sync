@@ -164,3 +164,25 @@ journal using its documented source-decisions command, then provide the above
 choices document to preview and verification. No live workbook access is
 required. The caller remains responsible for verifying external historical
 evidence and obtaining approval of the specific preview before any write.
+
+## Optional receipt evidence
+
+A charge choice can contain `receipt_evidence` with the complete versioned
+Gmail request and returned artifact, the exact charge observation IDs,
+the selected evidence_id (null for unavailable results), and
+`required_for_allocation`. The existing choices input pins these values in
+both preview digests, including when using the budget policy envelope.
+The report exposes independent reference and amount checks, item residual,
+recomputed delivery or invoice component differences, funding differences
+and limitations. Exact supported source reference matches are evidence for
+review; a matching date or amount alone never confirms identity. Possible
+partial funding remains pending. Unknown items and conflicting receipts
+remain visible.
+
+When receipt evidence is required, an unavailable, partial, conflicting,
+unmatched or unresolved result prevents creation. Explicit manual category
+and split decisions can proceed through existing review and approval gates
+when receipt evidence is optional. No category is assigned by the receipt
+producer. The complete original receipt evidence is private and must be
+provided again to verify or retry the approved preview. MAIL-09 can pass the
+same choices field without importing any mail dependency into the synchronizer.

@@ -17,6 +17,7 @@ from .historical import (
 )
 from .operations import OperationCandidate, group_operations
 from .package import ReconciliationPackage
+from .receipt_evidence import receipt_report
 
 VERSION = "1.0"
 BBVA_CARDS = {"bbva_visa": "BBVA Visa", "bbva_mastercard": "BBVA Mastercard"}
@@ -446,6 +447,17 @@ def build_import_preview(
             ):
                 conflicts.append("manual_amount_differs")
                 action = "pending"
+        receipt = None
+        if "receipt_evidence" in choice:
+            receipt = receipt_report(historical, choice["receipt_evidence"])
+            if choice["receipt_evidence"].get("required_for_allocation") is True and (
+                receipt["status"] != "available"
+                or receipt["identity"] != "reference_match"
+                or receipt["amount"] != "matched"
+                or receipt["limitations"]
+            ):
+                conflicts.append("receipt_evidence_unresolved")
+                action = "pending"
         policy_outcomes: list[dict[str, Any]] = []
         if action == "create" and "exclude_from_budget" not in choice:
             choice, policy_conflict, policy_outcomes = scoped_category(
@@ -567,6 +579,8 @@ def build_import_preview(
         )
         if policy_outcomes:
             proposals[-1]["source_category_decisions"] = policy_outcomes
+        if receipt is not None:
+            proposals[-1]["receipt_evidence"] = receipt
     by_key = {item["charge_key"]: item for item in proposals}
     for key, group in reversals.items():
         item = by_key[key]
