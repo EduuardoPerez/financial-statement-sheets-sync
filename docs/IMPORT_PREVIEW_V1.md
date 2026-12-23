@@ -186,3 +186,24 @@ when receipt evidence is optional. No category is assigned by the receipt
 producer. The complete original receipt evidence is private and must be
 provided again to verify or retry the approved preview. MAIL-09 can pass the
 same choices field without importing any mail dependency into the synchronizer.
+
+## Reviewed direct installments and series evidence
+
+A direct card installment can use the existing direct_budget_date choice with
+a reviewed_installment object containing purchase_date, statement_close,
+number and total. The date and index must match explicit source evidence,
+the close must match a complete declared statement cycle, and any posting
+date must lie inside that cycle. The first installment uses the verified
+purchase date; subsequent installments use the first of the corresponding
+purchase-relative month. The cutoff remains a separate reviewed dimension.
+Source amounts and existing charge identities are unchanged.
+
+The reconciliation result optionally exposes installment_series for explicit
+purchase_id references. It reports observed indexes, missing indexes between
+observations, duplicate indexes, declared counts and the exact observed
+amount. When all indexes are present and purchase_total is explicitly
+declared, the purchase total difference is shown without rounding or
+redistribution. No missing charge is fabricated. A duplicate index prevents
+new allocations until reviewed. Series without explicit purchase references
+remain outside this audit. Existing historical rows retain their categories.
+SYNC-08 can consume the optional result field for cycle reconciliation.

@@ -11,6 +11,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
+from .installment_cycles import verified_installment_date
 from .package import CARD_SYSTEMS, ReconciliationPackage
 
 INPUT_COLUMNS = ("A", "B", "C", "D", "E", "G", "H")
@@ -188,6 +189,7 @@ def build_historical_preview(
     *,
     registry: dict[str, Any] | None = None,
     direct_budget_dates: dict[str, str] | None = None,
+    reviewed_installments: dict[str, dict[str, Any]] | None = None,
     rebate_keys: set[str] | None = None,
 ) -> dict[str, Any]:
     """Propose historical actions; never change rows or accept candidate links."""
@@ -306,12 +308,20 @@ def build_historical_preview(
             and charge["observation_id"] not in linked_ids
             and package.manifest.get("complete") is True
         ):
-            direct_date = _verified_direct_date(
-                charge,
-                direct_budget_dates[key],
-                files,
-                rebate=key in (rebate_keys or set()),
-            )
+            if key in (reviewed_installments or {}):
+                assert reviewed_installments is not None
+                direct_date = verified_installment_date(
+                    charge, reviewed_installments[key], files
+                )
+                if direct_date != direct_budget_dates[key]:
+                    direct_date = None
+            else:
+                direct_date = _verified_direct_date(
+                    charge,
+                    direct_budget_dates[key],
+                    files,
+                    rebate=key in (rebate_keys or set()),
+                )
             budget_date = direct_date
         indistinguishable_keys = {
             matching_key

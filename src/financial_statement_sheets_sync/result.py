@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from .bank_candidates import _day, _installment, find_bank_candidates
+from .installment_cycles import audit_installment_series
 from .operations import group_operations
 from .package import ReconciliationPackage
 
@@ -370,6 +371,11 @@ def build_reconciliation_result(
             "operation": cases(candidates.operation_cases),
         },
         "summary": dict(sorted(Counter(link["status"] for link in links).items())),
+        **(
+            {"installment_series": series}
+            if (series := audit_installment_series(package))
+            else {}
+        ),
     }
 
 
