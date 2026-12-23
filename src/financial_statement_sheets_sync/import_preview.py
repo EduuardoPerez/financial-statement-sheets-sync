@@ -353,6 +353,11 @@ def build_import_preview(
         snapshot,
         registry=registry,
         direct_budget_dates=direct_dates,
+        reviewed_installments={
+            key: choice["reviewed_installment"]
+            for key, choice in choices.items()
+            if isinstance(choice, dict) and "reviewed_installment" in choice
+        },
         rebate_keys=set(rebates),
     )
     controlled_keys = {relation["import_key"] for relation in (control_relations or [])}
@@ -378,6 +383,11 @@ def build_import_preview(
         if resolved is not None:
             row_allocations[resolved["row"]] += _decimal(allocation["allocation"])
             row_charge_keys[resolved["row"]].add(allocation["charge_key"])
+    duplicate_installments = {
+        oid
+        for series in result.get("installment_series", [])
+        for oid in series.get("duplicate_observation_ids", [])
+    }
     proposals = []
     observations = {entry["observation_id"]: entry for entry in package.observations}
     files = {
@@ -466,6 +476,11 @@ def build_import_preview(
             if policy_conflict:
                 conflicts.append(policy_conflict)
                 action = "pending"
+        if action == "create" and duplicate_installments.intersection(
+            historical["observation_ids"]
+        ):
+            conflicts.append("duplicate_installment_index")
+            action = "pending"
         if action == "create":
             if key in direct_dates and f"charge:{key}" in controlled_keys:
                 conflicts.append("existing_control_allocation")
