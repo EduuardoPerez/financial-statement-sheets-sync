@@ -6,6 +6,7 @@ from decimal import Decimal
 from re import fullmatch
 from typing import Any
 
+from .budget_policy import scoped_category, unpack_choices
 from .historical import (
     _decimal,
     _digest,
@@ -332,7 +333,8 @@ def build_import_preview(
         relation["row"] in free_rows for relation in (control_relations or [])
     ):
         raise ValueError("free row conflicts with a control relation")
-    choices = choices or {}
+    raw_choices = choices or {}
+    choices, policy_decisions = unpack_choices(package, raw_choices)
     direct_dates = {
         key: choice["direct_budget_date"]
         for key, choice in choices.items()
@@ -443,6 +445,14 @@ def build_import_preview(
                 in {accepted["row"] for accepted in historical["accepted_rows"]}
             ):
                 conflicts.append("manual_amount_differs")
+                action = "pending"
+        policy_outcomes: list[dict[str, Any]] = []
+        if action == "create" and "exclude_from_budget" not in choice:
+            choice, policy_conflict, policy_outcomes = scoped_category(
+                historical, choice, policy_decisions
+            )
+            if policy_conflict:
+                conflicts.append(policy_conflict)
                 action = "pending"
         if action == "create":
             if key in direct_dates and f"charge:{key}" in controlled_keys:
@@ -555,6 +565,8 @@ def build_import_preview(
                 "target_row": None,
             }
         )
+        if policy_outcomes:
+            proposals[-1]["source_category_decisions"] = policy_outcomes
     by_key = {item["charge_key"]: item for item in proposals}
     for key, group in reversals.items():
         item = by_key[key]
@@ -704,7 +716,7 @@ def build_import_preview(
         "schema_version": VERSION,
         "sheet_id": snapshot["sheet_id"],
         "review_inputs_digest": _review_inputs_digest(
-            package, result, rules_document, registry, choices
+            package, result, rules_document, registry, raw_choices
         ),
         "inputs_digest": _digest(
             {
@@ -713,7 +725,7 @@ def build_import_preview(
                 "result": result,
                 "rules_document": rules_document,
                 "registry": registry or {"schema_version": VERSION, "links": []},
-                "choices": choices,
+                "choices": raw_choices,
                 "snapshot": snapshot,
                 "control_relations": control_relations or [],
                 "free_rows": free_rows,
